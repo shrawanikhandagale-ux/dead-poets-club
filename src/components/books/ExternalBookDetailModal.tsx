@@ -67,7 +67,7 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
                 External Archival Record · Not Yet Shelved in Sanctuary
               </p>
               <p className="font-sans text-[11px] text-[#72583E] mt-0.5 leading-relaxed">
-                This volume was discovered in the Open Library global repository. It is accessible for reading exploration, but shelf tracking and borrower marginalia are currently reserved for canonical club stacks.
+                This volume was discovered across the global literary commons (including Open Library, Google Books, Project Gutenberg, and cultural archives). It is accessible for reading exploration, but shelf tracking and borrower marginalia are currently reserved for canonical club stacks.
               </p>
             </div>
           </div>
@@ -101,7 +101,7 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
                     </p>
                   </div>
                   <span className="font-mono text-[7px] tracking-widest uppercase opacity-50">
-                    OPEN LIBRARY
+                    {book.sourceName ? book.sourceName.toUpperCase() : 'WIDER STACKS'}
                   </span>
                 </div>
 
@@ -120,16 +120,28 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
                 <div className="absolute inset-y-0 left-0 w-2.5 bg-gradient-to-r from-black/40 via-white/10 to-transparent pointer-events-none" />
               </div>
 
-              {/* Direct Open Library External Link */}
+              {/* Direct Archive External Link */}
               <a
-                href={book.openLibraryUrl}
+                href={book.sourceUrl || book.openLibraryUrl || `https://openlibrary.org/works/${book.workId}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full py-2.5 px-3 rounded text-xs font-sans font-semibold text-center bg-[#755151] hover:bg-[#855d5d] text-[#FFF9F3] border-2 border-[#443223] shadow-[2px_2px_0px_#443223] flex items-center justify-center gap-1.5 text-decoration-none transition-all cursor-pointer"
               >
-                <span>View on Open Library</span>
+                <span>View on {book.sourceName || 'Archive'}</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
+
+              {book.downloadUrl && (
+                <a
+                  href={book.downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full mt-2 py-2 px-3 rounded text-xs font-sans font-semibold text-center bg-[#2B3D30] hover:bg-[#3B4E42] text-[#FFF9F3] border-2 border-[#443223] shadow-[2px_2px_0px_#443223] flex items-center justify-center gap-1.5 text-decoration-none transition-all cursor-pointer"
+                >
+                  <span>Read Digital Edition</span>
+                  <BookOpen className="w-3.5 h-3.5" />
+                </a>
+              )}
 
               <p className="font-mono text-[10px] text-[#A08670] text-center mt-2">
                 Work ID: {book.workId}
@@ -141,7 +153,7 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
               <div>
                 <div className="inline-flex items-center gap-1.5 text-[10px] font-mono text-[#755151] uppercase tracking-wider mb-1">
                   <BookOpen className="w-3 h-3" />
-                  <span>Open Library Bibliographic Record</span>
+                  <span>{book.sourceName || 'Archival'} Bibliographic Record</span>
                 </div>
 
                 <h2 className="font-editorial text-2xl sm:text-3xl text-[#443223] font-normal leading-tight">
@@ -249,8 +261,29 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
                 )}
               </div>
 
-              {/* Attribution Citation */}
-              <div className="pt-3 border-t border-dashed border-[#A08670] mt-2">
+              {/* Attribution Citation & Cross-Referenced Archives */}
+              <div className="pt-3 border-t border-dashed border-[#A08670] mt-2 space-y-2">
+                {book.editionSources && book.editionSources.length > 1 && (
+                  <div>
+                    <p className="text-[10px] font-mono text-[#72583E] uppercase tracking-wider mb-1">
+                      Cross-Referenced Literary Archives ({book.editionSources.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {book.editionSources.map((src, i) => (
+                        <a
+                          key={i}
+                          href={src.sourceUrl || '#'}
+                          target={src.sourceUrl ? '_blank' : undefined}
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-[#FFF9F3] border border-[#A08670]/60 text-[#443223] hover:text-[#755151]"
+                        >
+                          <span>{src.sourceName}</span>
+                          {src.sourceUrl && <ExternalLink className="w-2.5 h-2.5 opacity-60" />}
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <p className="font-sans text-[11px] text-[#72583E] leading-tight">
                   <span className="font-semibold text-[#443223]">Source Attribution: </span>
                   {book.sourceAttribution}

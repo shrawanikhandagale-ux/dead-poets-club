@@ -101,12 +101,14 @@ describe('BulkIngestionWorker - Milestone 01', () => {
 
     it('resumes from a checkpoint line without reprocessing skipped records', async () => {
       // Run from line 10 onwards
+      const persistence = new IngestionPersistenceService({ dryRun: true });
       const worker = new BulkIngestionWorker({
         sourceType: 'file',
         filePath: sampleDumpTxtPath,
         batchSize: 5,
         resumeFromLine: 10,
         dryRun: true,
+        persistenceService: persistence,
       });
 
       const result = await worker.execute();

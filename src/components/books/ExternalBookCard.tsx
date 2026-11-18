@@ -34,14 +34,25 @@ export const ExternalBookCard: React.FC<ExternalBookCardProps> = ({ book, onSele
         <div className="flex items-center justify-between gap-1 mb-2.5 pb-2 border-b border-dashed border-[#A08670]/60">
           <span className="inline-flex items-center gap-1 text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#443223] text-[#FCF8F2]">
             <ExternalLink className="w-2.5 h-2.5" />
-            <span>Open Library Archive</span>
-          </span>
-          {book.editionCount && (
-            <span className="text-[10px] font-mono text-[#72583E] flex items-center gap-1">
-              <Layers className="w-3 h-3 text-[#A08670]" />
-              <span>{book.editionCount} {book.editionCount === 1 ? 'edition' : 'editions'}</span>
+            <span>
+              {book.editionSources && book.editionSources.length > 1
+                ? `Archival Commons (${book.editionSources.length} Archives)`
+                : book.sourceName || 'Wider Stacks'}
             </span>
-          )}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {book.downloadUrl && (
+              <span className="text-[9px] font-mono text-[#2B3D30] bg-[#C8DACD] px-1 py-0.2 rounded border border-[#3B4E42]/50">
+                Digital Text
+              </span>
+            )}
+            {book.editionCount && (
+              <span className="text-[10px] font-mono text-[#72583E] flex items-center gap-1">
+                <Layers className="w-3 h-3 text-[#A08670]" />
+                <span>{book.editionCount} {book.editionCount === 1 ? 'edition' : 'editions'}</span>
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Cover Preview & Metadata side-by-side or stacked */}
@@ -70,7 +81,7 @@ export const ExternalBookCard: React.FC<ExternalBookCardProps> = ({ book, onSele
                 </p>
               </div>
               <span className="font-mono text-[6px] tracking-widest uppercase opacity-50">
-                OPEN LIBRARY
+                {book.sourceName ? book.sourceName.toUpperCase() : 'WIDER STACKS'}
               </span>
             </div>
 

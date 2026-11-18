@@ -1,5 +1,6 @@
 import {
   ExternalBookResult,
+  ExternalBookAuthor,
   ExternalSearchParams,
   ExternalSearchResponse,
 } from '../types/catalogue';
@@ -341,27 +342,52 @@ export class GutenbergService {
     }
 
     const page = Math.max(1, params.page || 1);
-    const cacheKey = `${rawQuery}:${page}`;
+    const cacheKey = `${rawQuery.toLowerCase()}::${page}`;
     const cached = this.cache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       return cached.data;
     }
 
+    // Prepare search term: simplify long punctuation or special characters
+    const cleanSearch = rawQuery.replace(/[—–"']/g, ' ').replace(/\s+/g, ' ').trim();
+
     const urlParams = new URLSearchParams();
-    urlParams.set('search', rawQuery);
+    urlParams.set('search', cleanSearch);
     if (page > 1) {
       urlParams.set('page', String(page));
     }
 
     const targetUrl = `${GUTENDEX_BASE_URL}/?${urlParams.toString()}`;
-    const response = await fetch(targetUrl, {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
-        Accept: 'application/json',
-      },
-      signal,
-    });
+
+    // Gutenberg retry helper (tries once with backoff if network error or 5xx)
+    const executeFetch = async (currentSignal?: AbortSignal): Promise<Response> => {
+      return fetch(targetUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
+          Accept: 'application/json',
+          'Accept-Encoding': 'gzip, deflate, br',
+        },
+        signal: currentSignal,
+      });
+    };
+
+    let response: Response;
+    try {
+      response = await executeFetch(signal);
+    } catch (err: any) {
+      // If caller aborted or timed out, do not retry
+      if (err.name === 'AbortError' || signal?.aborted) {
+        throw err;
+      }
+      // Retry once on transient network drop
+      try {
+        await new Promise(r => setTimeout(r, 400));
+        response = await executeFetch(signal);
+      } catch (retryErr) {
+        throw err; // rethrow original error
+      }
+    }
 
     if (!response.ok) {
       throw new Error(`Project Gutenberg / Gutendex HTTP ${response.status}: ${response.statusText}`);
@@ -371,7 +397,7 @@ export class GutenbergService {
     const totalFound = Number(payload.count || 0);
     const results: ExternalBookResult[] = (payload.results || [])
       .map((b: any) => this.normalizeBook(b))
-      .filter(Boolean);
+      .filter((r: ExternalBookResult | null): r is ExternalBookResult => r !== null);
 
     const data: ExternalSearchResponse = {
       query: rawQuery,
@@ -382,7 +408,11 @@ export class GutenbergService {
       results,
     };
 
-    this.cache.set(cacheKey, { timestamp: Date.now(), data });
+    this.cache.set(cacheKey, {
+      timestamp: Date.now(),
+      data,
+    });
+
     return data;
   }
 
@@ -467,12 +497,86 @@ export class WikidataService {
     const data: any = await response.json();
     return data.entities?.[cleanQid] || null;
   }
+
+  public async searchBooks(
+    params: ExternalSearchParams,
+    signal?: AbortSignal
+  ): Promise<ExternalSearchResponse> {
+    const rawQuery = (params.query || params.title || params.author || '').trim();
+    if (!rawQuery) {
+      return { query: '', totalFound: 0, page: 1, limit: 10, totalPages: 0, results: [] };
+    }
+
+    try {
+      const entities = await this.searchEntities(rawQuery, Math.min(20, params.limit || 10));
+      const results: ExternalBookResult[] = entities
+        .filter((e: any) => {
+          const desc = String(e.description || '').toLowerCase();
+          if (
+            desc.includes('disambiguation') ||
+            desc.includes('wikimedia category') ||
+            desc.includes('family name') ||
+            desc.includes('given name')
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((e: any) => this.normalizeEntity(e))
+        .filter((r: ExternalBookResult | null): r is ExternalBookResult => r !== null);
+
+      return {
+        query: rawQuery,
+        totalFound: results.length,
+        page: params.page || 1,
+        limit: params.limit || 10,
+        totalPages: 1,
+        results,
+      };
+    } catch {
+      return { query: rawQuery, totalFound: 0, page: 1, limit: 10, totalPages: 0, results: [] };
+    }
+  }
+
+  public normalizeEntity(entity: any): ExternalBookResult | null {
+    if (!entity || !entity.id || !entity.label) return null;
+    const cleanId = String(entity.id).trim();
+    const title = String(entity.label).trim();
+    const desc = String(entity.description || '').trim();
+
+    // Extract author if mentioned in description ("by ...")
+    let author = 'Unknown Author';
+    const byMatch = desc.match(/(?:by|written by)\s+([^,.;]+)/i);
+    if (byMatch) {
+      author = byMatch[1].trim();
+    }
+
+    // Extract year if present in description (e.g. 1935)
+    let firstPublishYear: number | undefined;
+    const yearMatch = desc.match(/\b(1[4-9]\d{2}|20\d{2})\b/);
+    if (yearMatch) {
+      firstPublishYear = parseInt(yearMatch[1], 10);
+    }
+
+    return {
+      sourceId: 'wikidata',
+      sourceName: 'Wikidata',
+      sourceAttribution: 'Structured cultural metadata from Wikidata (CC0)',
+      workId: `wd_${cleanId}`,
+      workKey: `/wikidata/${cleanId}`,
+      title,
+      subtitle: desc || undefined,
+      authors: [{ name: author }],
+      firstPublishYear,
+      sourceUrl: entity.uri || `https://www.wikidata.org/wiki/${cleanId}`,
+    };
+  }
 }
 
 export const wikidataService = new WikidataService();
 
 // ==============================================================================
-// GOOGLE BOOKS SERVICE (with quota & credential diagnostics)
+// GOOGLE BOOKS SERVICE (with quota, normalization & credential diagnostics)
 // ==============================================================================
 
 export class GoogleBooksService {
@@ -482,14 +586,130 @@ export class GoogleBooksService {
     this.apiKey = process.env.GOOGLE_BOOKS_API_KEY || null;
   }
 
+  private getApiKey(): string | null {
+    return this.apiKey || process.env.GOOGLE_BOOKS_API_KEY || null;
+  }
+
   public getStatus(): { isConfigured: boolean; requiresKey: boolean } {
     return {
-      isConfigured: Boolean(this.apiKey),
+      isConfigured: Boolean(this.getApiKey()),
       requiresKey: true,
     };
   }
 
-  public async searchBooks(params: ExternalSearchParams): Promise<ExternalSearchResponse> {
+  /**
+   * Normalizes a Google Books volume item into an ExternalBookResult
+   */
+  public normalizeVolume(volume: any): ExternalBookResult | null {
+    if (!volume || typeof volume !== 'object') return null;
+
+    const rawId = String(volume.id || '').trim();
+    if (!rawId) return null;
+
+    const workId = `gb_${rawId}`;
+    const workKey = `/googlebooks/${rawId}`;
+
+    const info = volume.volumeInfo && typeof volume.volumeInfo === 'object' ? volume.volumeInfo : {};
+    const title = String(info.title || 'Untitled Volume').trim();
+    const subtitle = info.subtitle ? String(info.subtitle).trim() : undefined;
+
+    // Authors mapping
+    const rawAuthors: string[] = Array.isArray(info.authors)
+      ? info.authors.map((a: any) => String(a).trim()).filter(Boolean)
+      : info.authors
+      ? [String(info.authors).trim()]
+      : [];
+
+    const authors: ExternalBookAuthor[] =
+      rawAuthors.length > 0
+        ? rawAuthors.map((name: string) => ({ name }))
+        : [{ name: 'Unknown Author' }];
+
+    // Publication year
+    let firstPublishYear: number | undefined;
+    if (info.publishedDate) {
+      const match = String(info.publishedDate).trim().match(/^(\d{4})/);
+      if (match) {
+        const parsed = parseInt(match[1], 10);
+        if (!Number.isNaN(parsed) && parsed > 0 && parsed <= 2100) {
+          firstPublishYear = parsed;
+        }
+      }
+    }
+
+    // ISBN parsing
+    const isbnList: string[] = [];
+    if (Array.isArray(info.industryIdentifiers)) {
+      for (const item of info.industryIdentifiers) {
+        const rawIdentifier = item?.identifier || (typeof item === 'string' ? item : null);
+        if (rawIdentifier) {
+          const clean = String(rawIdentifier).replace(/[^0-9X]/gi, '').trim();
+          if (clean) isbnList.push(clean);
+        }
+      }
+    }
+
+    const primaryIsbn =
+      isbnList.find((i: string) => i.length === 13) ||
+      isbnList.find((i: string) => i.length === 10) ||
+      isbnList[0] ||
+      undefined;
+
+    // Languages
+    const languages: string[] | undefined = info.language
+      ? [String(info.language).trim().toLowerCase()]
+      : undefined;
+
+    // Categories / Subjects
+    const subjects: string[] | undefined = Array.isArray(info.categories)
+      ? Array.from(
+          new Set<string>(
+            info.categories.map((c: any) => String(c).trim()).filter(Boolean)
+          )
+        )
+      : undefined;
+
+    // Cover URL (Google Books uses http:// by default in imageLinks; enforce https://)
+    const rawCover =
+      info.imageLinks?.extraLarge ||
+      info.imageLinks?.large ||
+      info.imageLinks?.medium ||
+      info.imageLinks?.thumbnail ||
+      info.imageLinks?.smallThumbnail ||
+      info.imageLinks?.small;
+
+    const coverUrl = rawCover ? String(rawCover).replace(/^http:\/\//i, 'https://') : undefined;
+
+    // Source URL
+    const sourceUrl =
+      info.canonicalVolumeLink ||
+      info.infoLink ||
+      info.previewLink ||
+      `https://books.google.com/books?id=${rawId}`;
+
+    return {
+      sourceId: 'google_books',
+      sourceName: 'Google Books',
+      sourceAttribution: 'Metadata provided courtesy of the Google Books API',
+      workId,
+      workKey,
+      title,
+      subtitle,
+      authors,
+      firstPublishYear,
+      isbn: isbnList.length > 0 ? isbnList : undefined,
+      primaryIsbn,
+      languages,
+      subjects: subjects && subjects.length > 0 ? subjects : undefined,
+      coverUrl,
+      sourceUrl,
+    };
+  }
+
+  public async searchBooks(
+    params: ExternalSearchParams,
+    signal?: AbortSignal
+  ): Promise<ExternalSearchResponse> {
     const rawQuery = (params.query || params.title || params.author || '').trim();
     if (!rawQuery) {
       return { query: '', totalFound: 0, page: 1, limit: 10, totalPages: 0, results: [] };
@@ -499,12 +719,23 @@ export class GoogleBooksService {
     urlParams.set('q', rawQuery);
     urlParams.set('maxResults', String(Math.min(40, params.limit || 10)));
     urlParams.set('printType', 'books');
-    if (this.apiKey) {
-      urlParams.set('key', this.apiKey);
+
+    const isBrowser = typeof window !== 'undefined' && typeof window.document !== 'undefined';
+    let targetUrl: string;
+
+    if (isBrowser) {
+      // Use secure server-side endpoint proxy in browser so GOOGLE_BOOKS_API_KEY is not exposed to client
+      targetUrl = `/api/books/google?${urlParams.toString()}`;
+    } else {
+      const key = this.getApiKey();
+      if (key) {
+        urlParams.set('key', key);
+      }
+      targetUrl = `https://www.googleapis.com/books/v1/volumes?${urlParams.toString()}`;
     }
 
-    const targetUrl = `https://www.googleapis.com/books/v1/volumes?${urlParams.toString()}`;
     const response = await fetch(targetUrl, {
+      signal,
       headers: {
         'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
         Accept: 'application/json',
@@ -528,13 +759,22 @@ export class GoogleBooksService {
     }
 
     const data: any = await response.json();
+    const rawItems: any[] = Array.isArray(data.items) ? data.items : [];
+    const results: ExternalBookResult[] = rawItems
+      .map((item: any) => this.normalizeVolume(item))
+      .filter((r: ExternalBookResult | null): r is ExternalBookResult => r !== null);
+
+    const totalFound = typeof data.totalItems === 'number' ? data.totalItems : results.length;
+    const limit = params.limit || 10;
+    const totalPages = Math.ceil(totalFound / limit) || 1;
+
     return {
       query: rawQuery,
-      totalFound: data.totalItems || 0,
-      page: 1,
-      limit: params.limit || 10,
-      totalPages: 1,
-      results: [],
+      totalFound,
+      page: params.page || 1,
+      limit,
+      totalPages,
+      results,
     };
   }
 }

@@ -5,6 +5,16 @@ export interface ExternalBookAuthor {
   deathYear?: number;
 }
 
+export interface EditionSource {
+  sourceId: 'open_library' | 'gutenberg' | 'wikidata' | 'google_books';
+  sourceName: string;
+  workId: string;
+  sourceUrl?: string;
+  downloadUrl?: string;
+  isbn?: string;
+  year?: number;
+}
+
 export interface ExternalBookResult {
   sourceId: 'open_library' | 'gutenberg' | 'wikidata' | 'google_books';
   sourceName: string;
@@ -25,6 +35,7 @@ export interface ExternalBookResult {
   openLibraryUrl?: string;
   sourceUrl?: string;
   downloadUrl?: string;
+  editionSources?: EditionSource[];
 }
 
 export interface ExternalSearchParams {
@@ -43,5 +54,29 @@ export interface ExternalSearchResponse {
   limit: number;
   totalPages: number;
   results: ExternalBookResult[];
+}
+
+export interface FederatedSearchParams extends ExternalSearchParams {
+  genre?: string;
+  language?: string;
+  period?: 'all' | 'classics' | 'twentieth' | 'contemporary';
+  hasDigitalEdition?: boolean;
+  sortBy?: 'relevance' | 'year-desc' | 'year-asc' | 'title';
+}
+
+export interface FederatedSearchResponse {
+  query: string;
+  totalFound: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  results: ExternalBookResult[];
+  activeSources: Array<{
+    id: string;
+    name: string;
+    count: number;
+    status: 'fulfilled' | 'failed' | 'timeout';
+    error?: string;
+  }>;
 }
 

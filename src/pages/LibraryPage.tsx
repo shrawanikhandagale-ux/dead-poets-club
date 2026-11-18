@@ -7,8 +7,8 @@ import { BookDetailModal } from '../components/books/BookDetailModal';
 import { ExternalBookCard } from '../components/books/ExternalBookCard';
 import { ExternalBookDetailModal } from '../components/books/ExternalBookDetailModal';
 import { Book } from '../types/book';
-import { ExternalBookResult } from '../types/catalogue';
-import { openLibraryService } from '../services/externalCatalogueService';
+import { ExternalBookResult, FederatedSearchParams, FederatedSearchResponse } from '../types/catalogue';
+import { federatedCatalogueService } from '../services/federatedCatalogueService';
 import {
   Search,
   Filter,
@@ -39,10 +39,14 @@ export const LibraryPage: React.FC = () => {
   const [selectedGenre, setSelectedGenre] = useState<string>(initialGenre);
   const [sortBy, setSortBy] = useState<'title' | 'year' | 'rating'>('rating');
 
-  // External Discovery (Open Library) State
+  // External Discovery (Federated Multi-Source) State
   const initialExtQuery = searchParams.get('extQuery') || '';
   const [extQuery, setExtQuery] = useState(initialExtQuery);
   const [extSearchType, setExtSearchType] = useState<'all' | 'title' | 'author'>('all');
+  const [extPeriod, setExtPeriod] = useState<'all' | 'classics' | 'twentieth' | 'contemporary'>('all');
+  const [extLanguage, setExtLanguage] = useState<string>('all');
+  const [extSort, setExtSort] = useState<'relevance' | 'year-desc' | 'year-asc' | 'title'>('relevance');
+  const [extDigitalOnly, setExtDigitalOnly] = useState(false);
   const [extPage, setExtPage] = useState(1);
   const [extLoading, setExtLoading] = useState(false);
   const [extError, setExtError] = useState<string | null>(null);
@@ -51,6 +55,7 @@ export const LibraryPage: React.FC = () => {
   const [extTotalPages, setExtTotalPages] = useState(0);
   const [extHasSearched, setExtHasSearched] = useState(false);
   const [extLastSearched, setExtLastSearched] = useState('');
+  const [extActiveSources, setExtActiveSources] = useState<FederatedSearchResponse['activeSources']>([]);
   const [selectedExternalBook, setSelectedExternalBook] = useState<ExternalBookResult | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -70,7 +75,13 @@ export const LibraryPage: React.FC = () => {
   const performExternalSearch = async (
     queryText: string,
     type: 'all' | 'title' | 'author' = extSearchType,
-    pageToLoad = 1
+    pageToLoad = 1,
+    overrides?: {
+      period?: 'all' | 'classics' | 'twentieth' | 'contemporary';
+      language?: string;
+      sortBy?: 'relevance' | 'year-desc' | 'year-asc' | 'title';
+      hasDigitalEdition?: boolean;
+    }
   ) => {
     const trimmed = queryText.trim();
     if (!trimmed) {
@@ -79,6 +90,7 @@ export const LibraryPage: React.FC = () => {
       setExtTotalPages(0);
       setExtHasSearched(false);
       setExtError(null);
+      setExtActiveSources([]);
       return;
     }
 
@@ -95,10 +107,14 @@ export const LibraryPage: React.FC = () => {
     setExtPage(pageToLoad);
 
     try {
-      const searchParamsObj: any = {
+      const searchParamsObj: FederatedSearchParams = {
         searchType: type,
         page: pageToLoad,
         limit: 24,
+        period: overrides?.period ?? extPeriod,
+        language: overrides?.language ?? extLanguage,
+        sortBy: overrides?.sortBy ?? extSort,
+        hasDigitalEdition: overrides?.hasDigitalEdition ?? extDigitalOnly,
       };
       if (type === 'title') {
         searchParamsObj.title = trimmed;
@@ -108,13 +124,14 @@ export const LibraryPage: React.FC = () => {
         searchParamsObj.query = trimmed;
       }
 
-      const response = await openLibraryService.searchBooks(searchParamsObj, controller.signal);
+      const response = await federatedCatalogueService.searchFederated(searchParamsObj, controller.signal);
       setExtResults(response.results);
       setExtTotalFound(response.totalFound);
       setExtTotalPages(response.totalPages);
+      setExtActiveSources(response.activeSources);
     } catch (err: any) {
       if (err.name === 'AbortError') return;
-      setExtError(err?.message || 'Failed to search Open Library archive.');
+      setExtError(err?.message || 'Failed to search wider stacks.');
       setExtResults([]);
     } finally {
       setExtLoading(false);
@@ -397,7 +414,7 @@ export const LibraryPage: React.FC = () => {
       ) : currentTab === 'discovery' ? (
         /* Wider Stacks Discovery View */
         <div className="space-y-6">
-          {/* Discovery Search Box */}
+          {/* Discovery Search & Literary Filter Box */}
           <div className="catalog-card p-5 bg-[#FCF8F2] border-2 border-[#443223] shadow-[4px_4px_0px_#443223] space-y-4">
             <div className="flex flex-col md:flex-row gap-3">
               <div className="relative flex-1">
@@ -410,7 +427,7 @@ export const LibraryPage: React.FC = () => {
                       performExternalSearch(extQuery, extSearchType, 1);
                     }
                   }}
-                  placeholder="Search Open Library by title, author, or subject..."
+                  placeholder="Search the global literary commons by title, author, or philosophical curiosity..."
                   className="w-full px-4 py-2.5 pl-10 rounded font-sans text-sm bg-[#FFF9F3] border-2 border-[#A08670] text-[#443223] placeholder-[#A08670] focus:outline-none focus:border-[#443223]"
                 />
                 <Search className="w-4 h-4 text-[#72583E] absolute left-3.5 top-3.5" />
@@ -419,7 +436,13 @@ export const LibraryPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <select
                   value={extSearchType}
-                  onChange={e => setExtSearchType(e.target.value as 'all' | 'title' | 'author')}
+                  onChange={e => {
+                    const newType = e.target.value as 'all' | 'title' | 'author';
+                    setExtSearchType(newType);
+                    if (extHasSearched && extLastSearched) {
+                      performExternalSearch(extLastSearched, newType, 1);
+                    }
+                  }}
                   className="h-full py-2.5 px-3 rounded text-xs font-sans font-semibold bg-[#FFF9F3] border-2 border-[#A08670] text-[#443223] outline-none focus:border-[#443223]"
                 >
                   <option value="all">All Fields</option>
@@ -436,7 +459,7 @@ export const LibraryPage: React.FC = () => {
                   {extLoading ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Searching...</span>
+                      <span>Consulting Archives...</span>
                     </>
                   ) : (
                     <>
@@ -448,13 +471,103 @@ export const LibraryPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Source Notice & Scope Explanation */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-dashed border-[#A08670]/60 text-[11px] font-mono text-[#72583E]">
-              <div className="flex items-center gap-1.5">
-                <ExternalLink className="w-3.5 h-3.5 text-[#755151]" />
-                <span>SOURCE: Internet Archive Open Library API (Open Data) · Read-Only Discovery Stacks</span>
+            {/* Literary Filters Bar (Period, Language, Sort, Digital Edition) */}
+            <div className="pt-3 border-t border-dashed border-[#A08670]/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Era / Period */}
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10px] text-[#72583E] uppercase tracking-wider">Era:</span>
+                  <select
+                    value={extPeriod}
+                    onChange={e => {
+                      const newPeriod = e.target.value as any;
+                      setExtPeriod(newPeriod);
+                      if (extHasSearched && extLastSearched) {
+                        performExternalSearch(extLastSearched, extSearchType, 1, { period: newPeriod });
+                      }
+                    }}
+                    className="py-1 px-2 rounded text-[11px] font-sans font-medium bg-[#FFF9F3] border border-[#A08670] text-[#443223] outline-none"
+                  >
+                    <option value="all">All Eras</option>
+                    <option value="classics">Classics (&lt; 1900)</option>
+                    <option value="twentieth">20th Century (1900–1999)</option>
+                    <option value="contemporary">Contemporary (2000+)</option>
+                  </select>
+                </div>
+
+                {/* Language */}
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10px] text-[#72583E] uppercase tracking-wider">Language:</span>
+                  <select
+                    value={extLanguage}
+                    onChange={e => {
+                      const newLang = e.target.value;
+                      setExtLanguage(newLang);
+                      if (extHasSearched && extLastSearched) {
+                        performExternalSearch(extLastSearched, extSearchType, 1, { language: newLang });
+                      }
+                    }}
+                    className="py-1 px-2 rounded text-[11px] font-sans font-medium bg-[#FFF9F3] border border-[#A08670] text-[#443223] outline-none"
+                  >
+                    <option value="all">All Languages</option>
+                    <option value="en">English</option>
+                    <option value="fr">French</option>
+                    <option value="de">German</option>
+                    <option value="es">Spanish</option>
+                    <option value="la">Latin</option>
+                    <option value="grc">Ancient Greek</option>
+                    <option value="ru">Russian</option>
+                    <option value="it">Italian</option>
+                  </select>
+                </div>
+
+                {/* Sort Order */}
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10px] text-[#72583E] uppercase tracking-wider">Order:</span>
+                  <select
+                    value={extSort}
+                    onChange={e => {
+                      const newSort = e.target.value as any;
+                      setExtSort(newSort);
+                      if (extHasSearched && extLastSearched) {
+                        performExternalSearch(extLastSearched, extSearchType, 1, { sortBy: newSort });
+                      }
+                    }}
+                    className="py-1 px-2 rounded text-[11px] font-sans font-medium bg-[#FFF9F3] border border-[#A08670] text-[#443223] outline-none"
+                  >
+                    <option value="relevance">Curated Relevance</option>
+                    <option value="year-asc">Earliest First</option>
+                    <option value="year-desc">Newest First</option>
+                    <option value="title">Title (A–Z)</option>
+                  </select>
+                </div>
               </div>
-              <span className="text-[#A08670]">External volumes cannot be shelved or reviewed until ingested</span>
+
+              {/* Digital Text Available Checkbox */}
+              <label className="flex items-center gap-1.5 cursor-pointer font-sans text-[11px] text-[#443223] select-none">
+                <input
+                  type="checkbox"
+                  checked={extDigitalOnly}
+                  onChange={e => {
+                    const newDigital = e.target.checked;
+                    setExtDigitalOnly(newDigital);
+                    if (extHasSearched && extLastSearched) {
+                      performExternalSearch(extLastSearched, extSearchType, 1, { hasDigitalEdition: newDigital });
+                    }
+                  }}
+                  className="rounded border-[#A08670] text-[#755151] focus:ring-0"
+                />
+                <span className="font-medium">Free Digital Text Only</span>
+              </label>
+            </div>
+
+            {/* Provenance Scope Notice */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-dashed border-[#A08670]/40 text-[10px] font-mono text-[#72583E]">
+              <div className="flex items-center gap-1.5">
+                <ExternalLink className="w-3 h-3 text-[#755151]" />
+                <span>Federated literary commons: Open Library, Google Books, Project Gutenberg &amp; Cultural Archives</span>
+              </div>
+              <span className="text-[#A08670]">External volumes accessible for reading &amp; archival exploration</span>
             </div>
           </div>
 
@@ -464,7 +577,7 @@ export const LibraryPage: React.FC = () => {
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 flex-shrink-0 text-[#C97A7E] mt-0.5" />
                 <div>
-                  <p className="font-semibold text-[#8B3A3E]">Archive Discovery Error</p>
+                  <p className="font-semibold text-[#8B3A3E]">Archive Discovery Notice</p>
                   <p className="mt-0.5 text-[#5C2328]">{extError}</p>
                 </div>
               </div>
@@ -482,10 +595,10 @@ export const LibraryPage: React.FC = () => {
             <div className="catalog-card p-16 text-center bg-[#FCF8F2] border-2 border-[#443223] shadow-[4px_4px_0px_#443223]">
               <Loader2 className="w-10 h-10 text-[#755151] animate-spin mx-auto mb-4" />
               <h3 className="font-editorial text-2xl text-[#443223] mb-1">
-                Consulting the Open Library Archives...
+                Consulting the Global Literary Archives...
               </h3>
               <p className="font-sans text-sm text-[#72583E]">
-                Paging through millions of historical volumes, editions, and manuscripts.
+                Paging through millions of historical volumes, editions, and transcripts across the wider stacks.
               </p>
             </div>
           )}
@@ -501,7 +614,7 @@ export const LibraryPage: React.FC = () => {
                   Step Beyond the Sanctuary Walls
                 </h3>
                 <p className="font-sans text-sm text-[#72583E] leading-relaxed">
-                  The Dead Poets Club sanctuary curates 34 hand-selected classics. Through this gateway to the Internet Archive’s Open Library, you can search and discover millions of archival editions from around the globe.
+                  The Dead Poets Club sanctuary curates 34 hand-selected classics. Through the Wider Stacks, you can discover millions of archival editions, digital transcriptions, and philosophic monuments from around the globe.
                 </p>
               </div>
 
@@ -544,7 +657,7 @@ export const LibraryPage: React.FC = () => {
                 No volumes discovered in the wider stacks.
               </h3>
               <p className="font-sans text-sm text-[#72583E] max-w-md mx-auto">
-                We couldn’t locate any Open Library editions matching “{extLastSearched}”. Try broadening your keywords or searching under a different field.
+                We couldn’t locate any archival editions matching “{extLastSearched}”. Try broadening your keywords or adjusting filters.
               </p>
               <div className="flex justify-center gap-3 mt-4">
                 <button
@@ -572,6 +685,11 @@ export const LibraryPage: React.FC = () => {
                     {extTotalFound.toLocaleString()}
                   </span>{' '}
                   archival volumes for “<span className="text-[#443223] font-medium">{extLastSearched}</span>”
+                  {extActiveSources.filter(s => s.status === 'fulfilled' && s.count > 0).length > 1 && (
+                    <span className="text-[11px] font-mono text-[#755151]">
+                      {' '}(federated across {extActiveSources.filter(s => s.status === 'fulfilled' && s.count > 0).length} literary archives)
+                    </span>
+                  )}
                 </p>
                 <span className="font-mono text-xs text-[#755151]">
                   Page {extPage} of {extTotalPages || 1}

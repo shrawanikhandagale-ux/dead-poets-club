@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { OpenLibraryService, openLibraryService } from '../services/externalCatalogueService';
+import {
+  OpenLibraryService,
+  openLibraryService,
+  GoogleBooksService,
+  googleBooksService,
+} from '../services/externalCatalogueService';
 
 describe('OpenLibraryService - Batch 2A External Catalogue Discovery', () => {
   let service: OpenLibraryService;
@@ -277,4 +282,189 @@ describe('OpenLibraryService - Batch 2A External Catalogue Discovery', () => {
     });
   });
 });
+
+describe('GoogleBooksService - Search & Volume Normalization', () => {
+  let service: GoogleBooksService;
+
+  beforeEach(() => {
+    service = new GoogleBooksService();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('normalizeVolume', () => {
+    it('normalizes a valid comprehensive Google Books volume record', () => {
+      const rawVolume = {
+        id: 'lyr3DwAAQBAJ',
+        volumeInfo: {
+          title: 'In Praise of Idleness',
+          subtitle: 'And Other Essays',
+          authors: ['Bertrand Russell', 'Howard Wood'],
+          publishedDate: '2020-08-26',
+          industryIdentifiers: [
+            { type: 'ISBN_13', identifier: '9781000158489' },
+            { type: 'ISBN_10', identifier: '1000158489' },
+          ],
+          categories: ['Philosophy', 'Essays'],
+          imageLinks: {
+            thumbnail: 'http://books.google.com/books/content?id=lyr3DwAAQBAJ&printsec=frontcover&img=1',
+          },
+          language: 'en',
+          canonicalVolumeLink: 'https://books.google.com/books/about/In_Praise_of_Idleness.html',
+        },
+      };
+
+      const result = service.normalizeVolume(rawVolume);
+
+      expect(result).not.toBeNull();
+      expect(result?.sourceId).toBe('google_books');
+      expect(result?.sourceName).toBe('Google Books');
+      expect(result?.workId).toBe('gb_lyr3DwAAQBAJ');
+      expect(result?.workKey).toBe('/googlebooks/lyr3DwAAQBAJ');
+      expect(result?.title).toBe('In Praise of Idleness');
+      expect(result?.subtitle).toBe('And Other Essays');
+      expect(result?.authors).toEqual([
+        { name: 'Bertrand Russell' },
+        { name: 'Howard Wood' },
+      ]);
+      expect(result?.firstPublishYear).toBe(2020);
+      expect(result?.isbn).toEqual(['9781000158489', '1000158489']);
+      expect(result?.primaryIsbn).toBe('9781000158489');
+      expect(result?.subjects).toEqual(['Philosophy', 'Essays']);
+      expect(result?.languages).toEqual(['en']);
+      expect(result?.coverUrl).toBe('https://books.google.com/books/content?id=lyr3DwAAQBAJ&printsec=frontcover&img=1');
+      expect(result?.sourceUrl).toBe('https://books.google.com/books/about/In_Praise_of_Idleness.html');
+    });
+
+    it('handles missing authors safely and falls back to Unknown Author', () => {
+      const rawVolume = {
+        id: 'anon_vol_123',
+        volumeInfo: {
+          title: 'The Secret Treatise',
+        },
+      };
+
+      const result = service.normalizeVolume(rawVolume);
+
+      expect(result).not.toBeNull();
+      expect(result?.title).toBe('The Secret Treatise');
+      expect(result?.authors).toEqual([{ name: 'Unknown Author' }]);
+    });
+
+    it('handles missing or unparseable publication dates safely', () => {
+      const volumeWithoutDate = {
+        id: 'no_date_vol',
+        volumeInfo: {
+          title: 'Undated Codex',
+        },
+      };
+      const volumeWithMalformedDate = {
+        id: 'bad_date_vol',
+        volumeInfo: {
+          title: 'Malformed Date Codex',
+          publishedDate: 'Circa Middle Ages',
+        },
+      };
+
+      const res1 = service.normalizeVolume(volumeWithoutDate);
+      const res2 = service.normalizeVolume(volumeWithMalformedDate);
+
+      expect(res1?.firstPublishYear).toBeUndefined();
+      expect(res2?.firstPublishYear).toBeUndefined();
+    });
+
+    it('handles missing industryIdentifiers / ISBNs safely', () => {
+      const rawVolume = {
+        id: 'no_isbn_vol',
+        volumeInfo: {
+          title: 'Ancient Folio',
+          authors: ['Plato'],
+        },
+      };
+
+      const result = service.normalizeVolume(rawVolume);
+
+      expect(result).not.toBeNull();
+      expect(result?.isbn).toBeUndefined();
+      expect(result?.primaryIsbn).toBeUndefined();
+    });
+
+    it('handles missing volumeInfo safely with fallback defaults', () => {
+      const rawVolume = {
+        id: 'sparse_vol_999',
+      };
+
+      const result = service.normalizeVolume(rawVolume);
+
+      expect(result).not.toBeNull();
+      expect(result?.workId).toBe('gb_sparse_vol_999');
+      expect(result?.workKey).toBe('/googlebooks/sparse_vol_999');
+      expect(result?.title).toBe('Untitled Volume');
+      expect(result?.authors).toEqual([{ name: 'Unknown Author' }]);
+      expect(result?.firstPublishYear).toBeUndefined();
+      expect(result?.isbn).toBeUndefined();
+      expect(result?.sourceUrl).toBe('https://books.google.com/books?id=sparse_vol_999');
+    });
+
+    it('returns null for empty, undefined, or missing volume ID', () => {
+      expect(service.normalizeVolume(null)).toBeNull();
+      expect(service.normalizeVolume(undefined)).toBeNull();
+      expect(service.normalizeVolume({})).toBeNull();
+      expect(service.normalizeVolume({ id: '' })).toBeNull();
+      expect(service.normalizeVolume({ volumeInfo: { title: 'No ID' } })).toBeNull();
+    });
+  });
+
+  describe('searchBooks', () => {
+    it('returns empty results array when search response contains zero items', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ totalItems: 0 }),
+      } as Response);
+
+      const res = await service.searchBooks({ query: 'nonexistent-query-xyz' });
+
+      expect(res.totalFound).toBe(0);
+      expect(res.results).toEqual([]);
+    });
+
+    it('transforms and normalizes data.items into ExternalBookResult array', async () => {
+      const mockApiResponse = {
+        totalItems: 1,
+        items: [
+          {
+            id: 'mock_gb_1',
+            volumeInfo: {
+              title: 'Meditations',
+              authors: ['Marcus Aurelius'],
+              publishedDate: '2006-04-27',
+              industryIdentifiers: [{ type: 'ISBN_13', identifier: '9780140449334' }],
+            },
+          },
+        ],
+      };
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => mockApiResponse,
+      } as Response);
+
+      const res = await service.searchBooks({ query: 'marcus aurelius meditations' });
+
+      expect(res.totalFound).toBe(1);
+      expect(res.results).toHaveLength(1);
+      expect(res.results[0].title).toBe('Meditations');
+      expect(res.results[0].workId).toBe('gb_mock_gb_1');
+      expect(res.results[0].authors).toEqual([{ name: 'Marcus Aurelius' }]);
+      expect(res.results[0].firstPublishYear).toBe(2006);
+      expect(res.results[0].primaryIsbn).toBe('9780140449334');
+    });
+  });
+});
+
 
