@@ -1,14 +1,16 @@
 export interface ExternalBookAuthor {
   name: string;
-  id?: string; // Open Library author key, e.g. "OL841112A"
+  id?: string; // external author key or QID
+  birthYear?: number;
+  deathYear?: number;
 }
 
 export interface ExternalBookResult {
-  sourceId: 'open_library';
+  sourceId: 'open_library' | 'gutenberg' | 'wikidata' | 'google_books';
   sourceName: string;
   sourceAttribution: string;
-  workId: string; // e.g. "OL4321141W"
-  workKey: string; // e.g. "/works/OL4321141W"
+  workId: string; // e.g. "OL4321141W" or "pg_84"
+  workKey: string; // e.g. "/works/OL4321141W" or "/gutenberg/84"
   title: string;
   subtitle?: string;
   authors: ExternalBookAuthor[];
@@ -20,7 +22,9 @@ export interface ExternalBookResult {
   subjects?: string[];
   coverId?: number;
   coverUrl?: string;
-  openLibraryUrl: string;
+  openLibraryUrl?: string;
+  sourceUrl?: string;
+  downloadUrl?: string;
 }
 
 export interface ExternalSearchParams {

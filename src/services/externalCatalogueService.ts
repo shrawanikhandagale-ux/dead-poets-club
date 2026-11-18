@@ -259,3 +259,284 @@ export class OpenLibraryService {
 }
 
 export const openLibraryService = new OpenLibraryService();
+
+// ==============================================================================
+// PROJECT GUTENBERG SERVICE (via Gutendex Open API)
+// ==============================================================================
+
+const GUTENDEX_BASE_URL = 'https://gutendex.com/books';
+
+export class GutenbergService {
+  private cache = new Map<string, { timestamp: number; data: ExternalSearchResponse }>();
+
+  public normalizeBook(book: any): ExternalBookResult | null {
+    if (!book || typeof book !== 'object') return null;
+
+    const id = String(book.id || '').trim();
+    if (!id) return null;
+
+    const workId = `pg_${id}`;
+    const workKey = `/gutenberg/${id}`;
+    const title = String(book.title || 'Untitled Volume').trim();
+
+    // Map authors
+    const authors: ExternalBookAuthor[] = (book.authors || []).map((a: any) => {
+      let displayName = String(a.name || 'Unknown Author').trim();
+      // Gutenberg formats names as "Last, First (Birth-Death)" or "Last, First"
+      if (displayName.includes(',')) {
+        const parts = displayName.split(',').map((p: string) => p.trim());
+        if (parts.length === 2) {
+          displayName = `${parts[1]} ${parts[0]}`;
+        }
+      }
+      return {
+        name: displayName,
+        birthYear: a.birth_year ? parseInt(String(a.birth_year), 10) : undefined,
+        deathYear: a.death_year ? parseInt(String(a.death_year), 10) : undefined,
+      };
+    });
+
+    if (authors.length === 0) {
+      authors.push({ name: 'Unknown Author' });
+    }
+
+    // Cover image
+    const formats = book.formats || {};
+    const coverUrl = formats['image/jpeg'] || formats['image/png'] || undefined;
+
+    // Subjects and Bookshelves
+    const subjects: string[] = [
+      ...(Array.isArray(book.subjects) ? book.subjects : []),
+      ...(Array.isArray(book.bookshelves) ? book.bookshelves : []),
+    ]
+      .map(s => String(s).trim())
+      .filter(s => s.length > 0)
+      .slice(0, 10);
+
+    const downloadUrl = formats['text/html'] || formats['application/epub+zip'] || formats['text/plain; charset=utf-8'];
+
+    return {
+      sourceId: 'gutenberg',
+      sourceName: 'Project Gutenberg',
+      sourceAttribution: 'Public-domain literary works transcribed by Project Gutenberg.',
+      workId,
+      workKey,
+      title,
+      authors,
+      languages: Array.isArray(book.languages) ? book.languages : ['en'],
+      subjects,
+      coverUrl,
+      sourceUrl: `https://www.gutenberg.org/ebooks/${id}`,
+      downloadUrl,
+    };
+  }
+
+  public async searchBooks(
+    params: ExternalSearchParams,
+    signal?: AbortSignal
+  ): Promise<ExternalSearchResponse> {
+    const rawQuery = (params.query || params.title || params.author || '').trim();
+    if (!rawQuery) {
+      return { query: '', totalFound: 0, page: 1, limit: 20, totalPages: 0, results: [] };
+    }
+
+    const page = Math.max(1, params.page || 1);
+    const cacheKey = `${rawQuery}:${page}`;
+    const cached = this.cache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+      return cached.data;
+    }
+
+    const urlParams = new URLSearchParams();
+    urlParams.set('search', rawQuery);
+    if (page > 1) {
+      urlParams.set('page', String(page));
+    }
+
+    const targetUrl = `${GUTENDEX_BASE_URL}/?${urlParams.toString()}`;
+    const response = await fetch(targetUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
+        Accept: 'application/json',
+      },
+      signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Project Gutenberg / Gutendex HTTP ${response.status}: ${response.statusText}`);
+    }
+
+    const payload: any = await response.json();
+    const totalFound = Number(payload.count || 0);
+    const results: ExternalBookResult[] = (payload.results || [])
+      .map((b: any) => this.normalizeBook(b))
+      .filter(Boolean);
+
+    const data: ExternalSearchResponse = {
+      query: rawQuery,
+      totalFound,
+      page,
+      limit: results.length,
+      totalPages: Math.ceil(totalFound / 32),
+      results,
+    };
+
+    this.cache.set(cacheKey, { timestamp: Date.now(), data });
+    return data;
+  }
+
+  public async getBook(id: number | string): Promise<ExternalBookResult | null> {
+    const cleanId = String(id).replace(/^pg_/, '');
+    const url = `${GUTENDEX_BASE_URL}/${cleanId}`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
+        Accept: 'application/json',
+      },
+    });
+
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`Project Gutenberg HTTP ${response.status}`);
+    }
+
+    const data: any = await response.json();
+    return this.normalizeBook(data);
+  }
+}
+
+export const gutenbergService = new GutenbergService();
+
+// ==============================================================================
+// WIKIDATA SERVICE (Author & Work Enrichment via MediaWiki API)
+// ==============================================================================
+
+const WIKIDATA_API_URL = 'https://www.wikidata.org/w/api.php';
+
+export class WikidataService {
+  public async searchEntities(
+    query: string,
+    limit: number = 5
+  ): Promise<Array<{ id: string; label: string; description?: string; uri: string }>> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+
+    const urlParams = new URLSearchParams({
+      action: 'wbsearchentities',
+      search: trimmed,
+      language: 'en',
+      type: 'item',
+      limit: String(limit),
+      format: 'json',
+    });
+
+    const response = await fetch(`${WIKIDATA_API_URL}?${urlParams.toString()}`, {
+      headers: {
+        'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
+        Accept: 'application/json',
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`Wikidata HTTP ${response.status}: ${response.statusText}`);
+    }
+
+    const data: any = await response.json();
+    return (data.search || []).map((s: any) => ({
+      id: s.id,
+      label: s.label,
+      description: s.description,
+      uri: s.concepturi || `http://www.wikidata.org/entity/${s.id}`,
+    }));
+  }
+
+  public async getEntityData(qid: string): Promise<any | null> {
+    const cleanQid = qid.trim();
+    const url = `https://www.wikidata.org/wiki/Special:EntityData/${cleanQid}.json`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
+        Accept: 'application/json',
+      },
+    });
+
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`Wikidata EntityData HTTP ${response.status}`);
+
+    const data: any = await response.json();
+    return data.entities?.[cleanQid] || null;
+  }
+}
+
+export const wikidataService = new WikidataService();
+
+// ==============================================================================
+// GOOGLE BOOKS SERVICE (with quota & credential diagnostics)
+// ==============================================================================
+
+export class GoogleBooksService {
+  private apiKey: string | null = null;
+
+  constructor() {
+    this.apiKey = process.env.GOOGLE_BOOKS_API_KEY || null;
+  }
+
+  public getStatus(): { isConfigured: boolean; requiresKey: boolean } {
+    return {
+      isConfigured: Boolean(this.apiKey),
+      requiresKey: true,
+    };
+  }
+
+  public async searchBooks(params: ExternalSearchParams): Promise<ExternalSearchResponse> {
+    const rawQuery = (params.query || params.title || params.author || '').trim();
+    if (!rawQuery) {
+      return { query: '', totalFound: 0, page: 1, limit: 10, totalPages: 0, results: [] };
+    }
+
+    const urlParams = new URLSearchParams();
+    urlParams.set('q', rawQuery);
+    urlParams.set('maxResults', String(Math.min(40, params.limit || 10)));
+    urlParams.set('printType', 'books');
+    if (this.apiKey) {
+      urlParams.set('key', this.apiKey);
+    }
+
+    const targetUrl = `https://www.googleapis.com/books/v1/volumes?${urlParams.toString()}`;
+    const response = await fetch(targetUrl, {
+      headers: {
+        'User-Agent': 'DeadPoetsClub/1.0 (literary-archive-research; mailto:contact@deadpoets.club)',
+        Accept: 'application/json',
+      },
+    });
+
+    if (response.status === 429) {
+      throw new Error(
+        'Google Books API: 429 Quota Exceeded (Queries per day limit reached). An authenticated GOOGLE_BOOKS_API_KEY is required to lift IP quota restrictions.'
+      );
+    }
+
+    if (response.status === 403) {
+      throw new Error(
+        'Google Books API: 403 Forbidden. Access is blocked or requires an authenticated API key.'
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(`Google Books API HTTP ${response.status}: ${response.statusText}`);
+    }
+
+    const data: any = await response.json();
+    return {
+      query: rawQuery,
+      totalFound: data.totalItems || 0,
+      page: 1,
+      limit: params.limit || 10,
+      totalPages: 1,
+      results: [],
+    };
+  }
+}
+
+export const googleBooksService = new GoogleBooksService();
