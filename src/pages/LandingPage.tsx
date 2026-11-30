@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { SEED_BOOKS } from '../data/seedBooks';
+import { catalogueService } from '../services/catalogueService';
 import { Book } from '../types/book';
 import { BookDetailModal } from '../components/books/BookDetailModal';
 import { BookCoverImage } from '../components/books/BookCoverImage';
@@ -30,15 +31,6 @@ import {
   X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import {
-  GenreArtworkPoetry,
-  GenreArtworkPhilosophy,
-  GenreArtworkRomance,
-  GenreArtworkMystery,
-  GenreArtworkClassics,
-  GenreArtworkFantasy,
-  GenreArtworkLiteraryFiction,
-} from '../components/landing/GenreArtwork';
 
 interface ResidentFellow {
   id: string;
@@ -119,93 +111,6 @@ const CLUB_EPIGRAPHS = [
   },
 ];
 
-const GENRE_COLLECTIONS = [
-  {
-    name: 'Poetry',
-    accentColor: '#6E3E44',
-    bgColor: '#FAF2EE',
-    textColor: '#572E2E',
-    patternStyle: 'radial-gradient(circle, #6E3E44 0.75px, transparent 0.75px)',
-    Artwork: GenreArtworkPoetry,
-    quote: '“Words and ideas can change the world.”',
-    motif: 'Keats · Dickinson · Whitman',
-    count: 18,
-    borderStyle: 'border-[#6E3E44]',
-  },
-  {
-    name: 'Philosophy',
-    accentColor: '#3A4435',
-    bgColor: '#EFF2EC',
-    textColor: '#252D21',
-    patternStyle: 'linear-gradient(135deg, rgba(58, 68, 53, 0.08) 25%, transparent 25%)',
-    Artwork: GenreArtworkPhilosophy,
-    quote: '“One must imagine Sisyphus happy.”',
-    motif: 'Camus · Aurelius · Dostoevsky',
-    count: 24,
-    borderStyle: 'border-[#3A4435]',
-  },
-  {
-    name: 'Romance',
-    accentColor: '#755151',
-    bgColor: '#FAF0F2',
-    textColor: '#5E2835',
-    patternStyle: 'radial-gradient(ellipse at top, rgba(117, 81, 81, 0.12), transparent 70%)',
-    Artwork: GenreArtworkRomance,
-    quote: '“Whatever our souls are made of, his and mine are the same.”',
-    motif: 'Austen · Brontë · Miller',
-    count: 22,
-    borderStyle: 'border-[#755151]',
-  },
-  {
-    name: 'Mystery & Thriller',
-    accentColor: '#1E2D3D',
-    bgColor: '#EEF2F7',
-    textColor: '#152130',
-    patternStyle: 'repeating-linear-gradient(45deg, rgba(30, 45, 61, 0.05) 0, rgba(30, 45, 61, 0.05) 1px, transparent 0, transparent 12px)',
-    Artwork: GenreArtworkMystery,
-    quote: '“Pain and suffering are always inevitable for a deep heart.”',
-    motif: 'Tartt · Rio · Zafón',
-    count: 29,
-    borderStyle: 'border-[#1E2D3D]',
-  },
-  {
-    name: 'Classics',
-    accentColor: '#543B27',
-    bgColor: '#F8F4EE',
-    textColor: '#362316',
-    patternStyle: 'radial-gradient(circle, rgba(84, 59, 39, 0.08) 1px, transparent 1px)',
-    Artwork: GenreArtworkClassics,
-    quote: '“I am no bird; and no net ensnares me.”',
-    motif: 'Shelley · Wilde · Hugo',
-    count: 42,
-    borderStyle: 'border-[#543B27]',
-  },
-  {
-    name: 'Fantasy',
-    accentColor: '#4B3A5C',
-    bgColor: '#F4F0F7',
-    textColor: '#382845',
-    patternStyle: 'radial-gradient(circle at 80% 20%, rgba(75, 58, 92, 0.15), transparent 60%)',
-    Artwork: GenreArtworkFantasy,
-    quote: '“We are all stardust and stories.”',
-    motif: 'Clarke · Morgenstern · Kuang',
-    count: 21,
-    borderStyle: 'border-[#4B3A5C]',
-  },
-  {
-    name: 'Literary Fiction',
-    accentColor: '#6E7056',
-    bgColor: '#F1F1E9',
-    textColor: '#333425',
-    patternStyle: 'linear-gradient(to right, rgba(110, 112, 86, 0.08) 1px, transparent 1px)',
-    Artwork: GenreArtworkLiteraryFiction,
-    quote: '“Life is not a series of gig lamps; it is a luminous halo.”',
-    motif: 'Woolf · Murakami · Ishiguro',
-    count: 36,
-    borderStyle: 'border-[#6E7056]',
-  },
-];
-
 type CuratedCollectionKey =
   | 'editors_picks'
   | 'new_additions'
@@ -228,6 +133,7 @@ const CURATED_COLLECTIONS: { key: CuratedCollectionKey; label: string }[] = [
 
 export const LandingPage: React.FC = () => {
   const { user, profile, shelves } = useAuth();
+  const [catalogueBooks, setCatalogueBooks] = useState<Book[]>(SEED_BOOKS);
   const [shelfMode, setShelfMode] = useState<'suggested' | 'top'>('suggested');
   const [selectedBookIndex, setSelectedBookIndex] = useState<number>(0);
   const [selectedCollection, setSelectedCollection] = useState<CuratedCollectionKey>('editors_picks');
@@ -237,12 +143,24 @@ export const LandingPage: React.FC = () => {
   const [epigraphIndex, setEpigraphIndex] = useState(0);
   const [isNoteUnfolded, setIsNoteUnfolded] = useState(false);
 
+  useEffect(() => {
+    let isMounted = true;
+    catalogueService.getBooks().then(data => {
+      if (isMounted && data && data.length > 0) {
+        setCatalogueBooks(data);
+      }
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   // Group shelves for Atrium Desk Folio
   const currentlyReadingShelves = shelves.filter(s => s.status === 'currently_reading');
   const readShelves = shelves.filter(s => s.status === 'read');
   const deskBook = currentlyReadingShelves.length > 0
-    ? SEED_BOOKS.find(b => b.id === currentlyReadingShelves[0].book_id) || SEED_BOOKS[0]
-    : SEED_BOOKS[0];
+    ? catalogueBooks.find(b => b.id === currentlyReadingShelves[0].book_id) || catalogueBooks[0]
+    : catalogueBooks[0];
 
   const readingGoal = profile?.reading_goal || 12;
   const booksRead = readShelves.length;
@@ -264,10 +182,10 @@ export const LandingPage: React.FC = () => {
 
   const currentEpigraph = CLUB_EPIGRAPHS[epigraphIndex];
 
-  const shelfBooks = shelfMode === 'suggested' ? SEED_BOOKS.slice(0, 10) : SEED_BOOKS.slice(4, 14);
+  const shelfBooks = shelfMode === 'suggested' ? catalogueBooks.slice(0, 10) : catalogueBooks.slice(4, 14);
   const activeBook = shelfBooks[selectedBookIndex] || shelfBooks[0];
 
-  const collectionBooks = SEED_BOOKS.filter(b => {
+  const collectionBooks = catalogueBooks.filter(b => {
     if (b.homepage_collections?.includes(selectedCollection)) return true;
     if (selectedCollection === 'poetry' && b.genres.includes('Poetry')) return true;
     if (selectedCollection === 'classics' && b.genres.includes('Classics')) return true;
@@ -278,7 +196,7 @@ export const LandingPage: React.FC = () => {
   }).slice(0, 4);
 
   const spineColors = ['#4B3227', '#6E543B', '#6E3E44', '#2E2118', '#58412F', '#3A4435', '#233242', '#7A4950'];
-  const featuredBook = SEED_BOOKS[0];
+  const featuredBook = catalogueBooks[0];
 
   const handleSelectSpine = (idx: number) => {
     soundEngine.playPageTurn();
@@ -918,78 +836,6 @@ export const LandingPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Genre Collections — Distinct Visual Identities */}
-        <div className="pt-8 border-t-2 border-dashed border-[#B59C84]/60">
-          <div className="pb-4 mb-6">
-            <div className="flex items-center gap-2 mb-1">
-              <span className="font-mono text-[11px] font-semibold text-[#6E3E44] uppercase tracking-wider">
-                GENRE ARCHIVES · DISTINCT IDENTITIES
-              </span>
-              <span className="font-handwritten text-base text-[#6E3E44] italic">
-                “Every genre carries its own soul”
-              </span>
-            </div>
-            <h2 className="type-section-title text-[#2E2118]">
-              Distinct Illustrated Chapters
-            </h2>
-            <p className="font-sans text-xs text-[#684F38] mt-1 max-w-2xl">
-              Vertical bookmark panels with bespoke textures, motifs, and abstract editorial artworks. Select any genre to open its complete collection.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3.5">
-            {GENRE_COLLECTIONS.map(g => {
-              const ArtworkComponent = g.Artwork;
-              return (
-                <NavLink
-                  key={g.name}
-                  to={`/library?genre=${encodeURIComponent(g.name)}`}
-                  className="group p-3.5 rounded-lg flex flex-col justify-between min-h-[320px] transition-all duration-300 hover:-translate-y-2 text-decoration-none border-2 border-[#2E2118] shadow-[3px_3px_0px_#2E2118] relative overflow-hidden"
-                  style={{
-                    backgroundColor: g.bgColor,
-                    backgroundImage: g.patternStyle,
-                  }}
-                >
-                  {/* Top Label Bookmark Stamp */}
-                  <div
-                    className="w-full py-1 px-2 text-center rounded text-[10px] font-mono font-bold text-white uppercase tracking-wider shadow-sm"
-                    style={{ backgroundColor: g.accentColor }}
-                  >
-                    {g.name}
-                  </div>
-
-                  {/* Central Bespoke Abstract Artwork & Quote */}
-                  <div className="py-2 text-center flex flex-col items-center flex-1 justify-center">
-                    <div className="my-2 group-hover:scale-108 transition-transform duration-300">
-                      <ArtworkComponent className="w-20 h-20" />
-                    </div>
-
-                    <h3
-                      className="font-editorial text-lg leading-tight mb-1 mt-1"
-                      style={{ color: g.textColor }}
-                    >
-                      {g.name}
-                    </h3>
-
-                    <p className="font-editorial italic text-xs leading-snug opacity-90 px-1 text-[#2E2118]">
-                      {g.quote}
-                    </p>
-                  </div>
-
-                  {/* Bottom Author Tagline & Volumes */}
-                  <div className="pt-2 border-t border-dashed border-[#2E2118]/25 text-center mt-auto">
-                    <span className="font-mono text-[9px] text-[#2E2118]/75 block truncate">
-                      {g.motif}
-                    </span>
-                    <span className="font-mono text-[10px] font-bold text-[#2E2118] block mt-1">
-                      {g.count} Volumes →
-                    </span>
-                  </div>
-                </NavLink>
-              );
-            })}
-          </div>
-        </div>
       </section>
 
       {/* 5. OTHER ROOMS IN THE SANCTUARY */}

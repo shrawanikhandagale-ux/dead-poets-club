@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'path';
-import { BulkIngestionWorker } from '../services/bulkIngestionWorker';
-import { IngestionPersistenceService } from '../services/ingestionPersistence';
+import { BulkIngestionWorker } from '../../scripts/ingestion/bulkIngestionWorker';
+import { IngestionPersistenceService } from '../../scripts/ingestion/ingestionPersistence';
 
 describe('BulkIngestionWorker - Milestone 01', () => {
   const sampleDumpGzPath = path.resolve('scripts/fixtures/openlibrary_sample_dump.txt.gz');

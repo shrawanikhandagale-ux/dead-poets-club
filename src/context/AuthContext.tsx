@@ -3,6 +3,7 @@ import { User, Session, SignupResult } from '../types/auth';
 import { Profile } from '../types/profile';
 import { ShelfItem, ShelfStatus } from '../types/book';
 import { localService, isSupabaseConfigured, supabase } from '../lib/supabase';
+import { isLocalAuthFallbackAllowed } from '../services/authService';
 
 interface AuthContextType {
   user: User | null;
@@ -10,6 +11,8 @@ interface AuthContextType {
   profile: Profile | null;
   shelves: ShelfItem[];
   isLoading: boolean;
+  shelvesLoading: boolean;
+  shelvesError: string | null;
   login: (emailOrUsername: string, password?: string) => Promise<{ user: User; session: Session }>;
   signup: (
     email: string,
@@ -18,11 +21,13 @@ interface AuthContextType {
     password?: string,
     avatarPreset?: string
   ) => Promise<SignupResult>;
-  logout: () => void;
+  logout: () => Promise<void>;
   updateProfile: (updates: Partial<Profile>) => Promise<void>;
   updateBookShelf: (bookId: string, status: ShelfStatus) => Promise<void>;
   removeBookShelf: (bookId: string) => Promise<void>;
+  updateShelfProgress: (bookId: string, progressPages: number) => Promise<void>;
   refreshProfile: () => Promise<void>;
+  refreshShelves: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   resendConfirmationEmail: (email: string) => Promise<void>;
 }
@@ -35,48 +40,92 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [profile, setProfile] = useState<Profile | null>(null);
   const [shelves, setShelves] = useState<ShelfItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [shelvesLoading, setShelvesLoading] = useState<boolean>(false);
+  const [shelvesError, setShelvesError] = useState<string | null>(null);
 
-  // Initialize session from Supabase or storage
+  const loadShelvesForUser = async (userId: string, isMounted = true) => {
+    if (isMounted) {
+      setShelvesLoading(true);
+      setShelvesError(null);
+    }
+    try {
+      const sh = await localService.getUserShelves(userId);
+      if (isMounted) setShelves(sh);
+    } catch (err: any) {
+      console.error('Failed to load user shelves:', err);
+      if (isMounted) {
+        setShelvesError(err?.message || 'Could not load your shelves from the Sanctuary archive.');
+      }
+    } finally {
+      if (isMounted) setShelvesLoading(false);
+    }
+  };
+
+  // Initialize session from Supabase or (in dev/offline) local fallback storage
   useEffect(() => {
     let isMounted = true;
+
+    const hydrateSupabaseUser = async (sbSession: any) => {
+      let p = await localService.getProfile(sbSession.user.id);
+
+      // If signup user metadata has an avatar archetype and profile is unconfigured, sync it
+      if (
+        supabase &&
+        sbSession.user.user_metadata?.avatar_config &&
+        (!p?.avatar_config?.configured ||
+          p.avatar_config.baseId !== sbSession.user.user_metadata.avatar_config.baseId)
+      ) {
+        try {
+          await supabase
+            .from('profiles')
+            .update({ avatar_config: sbSession.user.user_metadata.avatar_config })
+            .eq('id', sbSession.user.id);
+          p = await localService.getProfile(sbSession.user.id);
+        } catch {
+          // Non-blocking avatar sync
+        }
+      }
+
+      const userObj: User = {
+        id: sbSession.user.id,
+        email: sbSession.user.email || '',
+        username: p?.username || sbSession.user.user_metadata?.username || 'poet',
+        displayName: p?.display_name || sbSession.user.user_metadata?.display_name || 'Fellow Poet',
+        createdAt: sbSession.user.created_at,
+      };
+      if (!isMounted) return;
+      setUser(userObj);
+      setSession({
+        user: userObj,
+        token: sbSession.access_token,
+        expiresAt: (sbSession.expires_at || 0) * 1000,
+      });
+      setProfile(p);
+      await loadShelvesForUser(sbSession.user.id, isMounted);
+    };
 
     const initAuth = async () => {
       try {
         if (isSupabaseConfigured && supabase) {
-          const { data: { session: sbSession } } = await supabase.auth.getSession();
+          const {
+            data: { session: sbSession },
+          } = await supabase.auth.getSession();
           if (sbSession?.user) {
-            const p = await localService.getProfile(sbSession.user.id);
-            const userObj: User = {
-              id: sbSession.user.id,
-              email: sbSession.user.email || '',
-              username: p?.username || sbSession.user.user_metadata?.username || 'poet',
-              displayName: p?.display_name || sbSession.user.user_metadata?.display_name || 'Fellow Poet',
-              createdAt: sbSession.user.created_at,
-            };
-            if (isMounted) {
-              setUser(userObj);
-              setSession({
-                user: userObj,
-                token: sbSession.access_token,
-                expiresAt: (sbSession.expires_at || 0) * 1000,
-              });
-              setProfile(p);
-              const sh = await localService.getUserShelves(sbSession.user.id);
-              setShelves(sh);
-              setIsLoading(false);
-              return;
-            }
+            await hydrateSupabaseUser(sbSession);
+            if (isMounted) setIsLoading(false);
+            return;
           }
         }
 
-        const storedSession = localService.getSession();
-        if (storedSession && isMounted) {
-          setSession(storedSession);
-          setUser(storedSession.user);
-          const p = await localService.getProfile(storedSession.user.id);
-          setProfile(p);
-          const sh = await localService.getUserShelves(storedSession.user.id);
-          setShelves(sh);
+        if (isLocalAuthFallbackAllowed()) {
+          const storedSession = localService.getSession();
+          if (storedSession && isMounted) {
+            setSession(storedSession);
+            setUser(storedSession.user);
+            const p = await localService.getProfile(storedSession.user.id);
+            setProfile(p);
+            await loadShelvesForUser(storedSession.user.id, isMounted);
+          }
         }
       } catch (err) {
         console.error('Failed to restore auth session:', err);
@@ -87,7 +136,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     initAuth();
 
-    // Listen for auth state changes if Supabase is configured
     let subscription: { unsubscribe: () => void } | null = null;
     if (isSupabaseConfigured && supabase) {
       const { data } = supabase.auth.onAuthStateChange(async (event, sbSession) => {
@@ -97,42 +145,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setSession(null);
           setProfile(null);
           setShelves([]);
-        } else if (event === 'SIGNED_IN' && sbSession.user) {
-          let p = await localService.getProfile(sbSession.user.id);
-
-          // If signup user metadata has an avatar archetype and profile is unconfigured, sync it
-          if (
-            supabase &&
-            sbSession.user.user_metadata?.avatar_config &&
-            (!p?.avatar_config?.configured || p.avatar_config.baseId !== sbSession.user.user_metadata.avatar_config.baseId)
-          ) {
-            try {
-              await supabase
-                .from('profiles')
-                .update({ avatar_config: sbSession.user.user_metadata.avatar_config })
-                .eq('id', sbSession.user.id);
-              p = await localService.getProfile(sbSession.user.id);
-            } catch {
-              // sync warning
-            }
-          }
-
-          const userObj: User = {
-            id: sbSession.user.id,
-            email: sbSession.user.email || '',
-            username: p?.username || sbSession.user.user_metadata?.username || 'poet',
-            displayName: p?.display_name || sbSession.user.user_metadata?.display_name || 'Fellow Poet',
-            createdAt: sbSession.user.created_at,
-          };
-          setUser(userObj);
-          setSession({
-            user: userObj,
-            token: sbSession.access_token,
-            expiresAt: (sbSession.expires_at || 0) * 1000,
-          });
-          setProfile(p);
-          const sh = await localService.getUserShelves(sbSession.user.id);
-          setShelves(sh);
+          setShelvesError(null);
+        } else if (
+          (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') &&
+          sbSession.user
+        ) {
+          await hydrateSupabaseUser(sbSession);
         }
       });
       subscription = data.subscription;
@@ -152,8 +170,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(res.session);
       const p = await localService.getProfile(res.user.id);
       setProfile(p);
-      const sh = await localService.getUserShelves(res.user.id);
-      setShelves(sh);
+      await loadShelvesForUser(res.user.id);
       return res;
     } finally {
       setIsLoading(false);
@@ -180,8 +197,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSession(res.session);
         const p = await localService.getProfile(res.user.id);
         setProfile(p);
-        const sh = await localService.getUserShelves(res.user.id);
-        setShelves(sh);
+        await loadShelvesForUser(res.user.id);
       }
       return res;
     } finally {
@@ -202,17 +218,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSession(null);
     setProfile(null);
     setShelves([]);
+    setShelvesError(null);
   };
 
   const updateProfile = async (updates: Partial<Profile>) => {
-    if (!user) return;
+    if (!user) throw new Error('Please sign in to update your profile.');
     const updated = await localService.updateProfile(user.id, updates);
     setProfile(updated);
   };
 
   const updateBookShelf = async (bookId: string, status: ShelfStatus) => {
-    if (!user) return;
+    if (!user) {
+      throw new Error('Please sign in to save volumes to your personal shelves.');
+    }
     const updated = await localService.setBookShelf(user.id, bookId, status);
+    setShelvesError(null);
     setShelves(prev => {
       const idx = prev.findIndex(s => s.book_id === bookId);
       if (idx >= 0) {
@@ -220,22 +240,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         copy[idx] = updated;
         return copy;
       }
-      return [...prev, updated];
+      return [updated, ...prev];
     });
   };
 
   const removeBookShelf = async (bookId: string) => {
-    if (!user) return;
+    if (!user) {
+      throw new Error('Please sign in to modify your personal shelves.');
+    }
     await localService.removeBookShelf(user.id, bookId);
+    setShelvesError(null);
     setShelves(prev => prev.filter(s => s.book_id !== bookId));
+  };
+
+  const updateShelfProgress = async (bookId: string, progressPages: number) => {
+    if (!user) {
+      throw new Error('Please sign in to update reading progress.');
+    }
+    await localService.updateShelfProgress(user.id, bookId, progressPages);
+    setShelves(prev =>
+      prev.map(s => (s.book_id === bookId ? { ...s, progress_pages: Math.max(0, Math.floor(progressPages)) } : s))
+    );
   };
 
   const refreshProfile = async () => {
     if (!user) return;
     const p = await localService.getProfile(user.id);
     setProfile(p);
-    const sh = await localService.getUserShelves(user.id);
-    setShelves(sh);
+    await loadShelvesForUser(user.id);
+  };
+
+  const refreshShelves = async () => {
+    if (!user) return;
+    await loadShelvesForUser(user.id);
   };
 
   const resetPassword = async (email: string) => {
@@ -254,13 +291,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile,
         shelves,
         isLoading,
+        shelvesLoading,
+        shelvesError,
         login,
         signup,
         logout,
         updateProfile,
         updateBookShelf,
         removeBookShelf,
+        updateShelfProgress,
         refreshProfile,
+        refreshShelves,
         resetPassword,
         resendConfirmationEmail,
       }}

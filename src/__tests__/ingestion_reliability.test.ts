@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { withRetry, RateLimiter, IngestionJobTracker } from '../services/ingestionReliability';
+import { withRetry, RateLimiter, IngestionJobTracker } from '../../scripts/ingestion/ingestionReliability';
 
 describe('Ingestion Reliability Engine (Phase 4)', () => {
   describe('withRetry', () => {

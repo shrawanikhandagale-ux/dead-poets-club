@@ -1,14 +1,25 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { SEED_BOOKS } from '../data/seedBooks';
-import { localService } from '../lib/supabase';
+import { catalogueService } from '../services/catalogueService';
 import { BookCard } from '../components/books/BookCard';
+import { BookCoverImage } from '../components/books/BookCoverImage';
 import { BookDetailModal } from '../components/books/BookDetailModal';
 import { ExternalBookCard } from '../components/books/ExternalBookCard';
 import { ExternalBookDetailModal } from '../components/books/ExternalBookDetailModal';
 import { Book } from '../types/book';
 import { ExternalBookResult, FederatedSearchParams, FederatedSearchResponse } from '../types/catalogue';
 import { federatedCatalogueService } from '../services/federatedCatalogueService';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  GenreArtworkPoetry,
+  GenreArtworkPhilosophy,
+  GenreArtworkRomance,
+  GenreArtworkMystery,
+  GenreArtworkClassics,
+  GenreArtworkFantasy,
+  GenreArtworkLiteraryFiction,
+} from '../components/landing/GenreArtwork';
 import {
   Search,
   Filter,
@@ -28,14 +39,98 @@ import {
 import { PixelAvatar } from '../components/avatar/PixelAvatar';
 import { soundEngine } from '../lib/audioEngine';
 
+const LIBRARY_GENRE_PANELS = [
+  {
+    name: 'Poetry',
+    accentColor: '#6E3E44',
+    bgColor: '#FAF2EE',
+    textColor: '#572E2E',
+    patternStyle: 'radial-gradient(circle, #6E3E44 0.75px, transparent 0.75px)',
+    Artwork: GenreArtworkPoetry,
+    quote: '“Words and ideas can change the world.”',
+    motif: 'Keats · Dickinson · Whitman',
+  },
+  {
+    name: 'Philosophy',
+    accentColor: '#3A4435',
+    bgColor: '#EFF2EC',
+    textColor: '#252D21',
+    patternStyle: 'linear-gradient(135deg, rgba(58, 68, 53, 0.08) 25%, transparent 25%)',
+    Artwork: GenreArtworkPhilosophy,
+    quote: '“One must imagine Sisyphus happy.”',
+    motif: 'Camus · Aurelius · Dostoevsky',
+  },
+  {
+    name: 'Romance',
+    accentColor: '#755151',
+    bgColor: '#FAF0F2',
+    textColor: '#5E2835',
+    patternStyle: 'radial-gradient(ellipse at top, rgba(117, 81, 81, 0.12), transparent 70%)',
+    Artwork: GenreArtworkRomance,
+    quote: '“Whatever our souls are made of, his and mine are the same.”',
+    motif: 'Austen · Brontë · Miller',
+  },
+  {
+    name: 'Mystery',
+    accentColor: '#1E2D3D',
+    bgColor: '#EEF2F7',
+    textColor: '#152130',
+    patternStyle: 'repeating-linear-gradient(45deg, rgba(30, 45, 61, 0.05) 0, rgba(30, 45, 61, 0.05) 1px, transparent 0, transparent 12px)',
+    Artwork: GenreArtworkMystery,
+    quote: '“Pain and suffering are always inevitable for a deep heart.”',
+    motif: 'Tartt · Rio · Zafón',
+  },
+  {
+    name: 'Classics',
+    accentColor: '#543B27',
+    bgColor: '#F8F4EE',
+    textColor: '#362316',
+    patternStyle: 'radial-gradient(circle, rgba(84, 59, 39, 0.08) 1px, transparent 1px)',
+    Artwork: GenreArtworkClassics,
+    quote: '“I am no bird; and no net ensnares me.”',
+    motif: 'Shelley · Wilde · Hugo',
+  },
+  {
+    name: 'Fantasy',
+    accentColor: '#4B3A5C',
+    bgColor: '#F4F0F7',
+    textColor: '#382845',
+    patternStyle: 'radial-gradient(circle at 80% 20%, rgba(75, 58, 92, 0.15), transparent 60%)',
+    Artwork: GenreArtworkFantasy,
+    quote: '“We are all stardust and stories.”',
+    motif: 'Clarke · Morgenstern · Kuang',
+  },
+  {
+    name: 'Literary Fiction',
+    accentColor: '#6E7056',
+    bgColor: '#F1F1E9',
+    textColor: '#333425',
+    patternStyle: 'linear-gradient(to right, rgba(110, 112, 86, 0.08) 1px, transparent 1px)',
+    Artwork: GenreArtworkLiteraryFiction,
+    quote: '“Life is not a series of gig lamps; it is a luminous halo.”',
+    motif: 'Woolf · Murakami · Ishiguro',
+  },
+];
+
+const SPINE_PALETTE = ['#4B3227', '#6E543B', '#6E3E44', '#2E2118', '#58412F', '#3A4435', '#233242', '#7A4950'];
+
 export const LibraryPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const currentTab = searchParams.get('tab') || 'books';
   const initialGenre = searchParams.get('genre') || 'All';
 
-  const [books, setBooks] = useState<Book[]>(SEED_BOOKS);
+  const [books, setBooks] = useState<Book[]>([]);
+  const [genres, setGenres] = useState<string[]>(['All']);
+  const [catPage, setCatPage] = useState(1);
+  const [catTotal, setCatTotal] = useState(0);
+  const [catTotalPages, setCatTotalPages] = useState(1);
+  const [catLoading, setCatLoading] = useState(true);
+  const [catError, setCatError] = useState<string | null>(null);
+  const [selectedSpineIndex, setSelectedSpineIndex] = useState(0);
+
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedGenre, setSelectedGenre] = useState<string>(initialGenre);
   const [sortBy, setSortBy] = useState<'title' | 'year' | 'rating'>('rating');
 
@@ -60,17 +155,43 @@ export const LibraryPage: React.FC = () => {
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Debounce search input for scalable server queries
   useEffect(() => {
-    let isMounted = true;
-    localService.getBooks().then(data => {
-      if (isMounted && data && data.length > 0) {
-        setBooks(data);
-      }
-    });
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+      setCatPage(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Load paginated catalogue from Supabase (with seed fallback)
+  const loadCataloguePage = async (pageToLoad = catPage) => {
+    setCatLoading(true);
+    setCatError(null);
+    try {
+      const res = await catalogueService.getBooksPaginated({
+        page: pageToLoad,
+        pageSize: 24,
+        search: debouncedSearch,
+        genre: selectedGenre,
+        sortBy,
+      });
+      setBooks(res.books);
+      setCatTotal(res.total);
+      setCatTotalPages(res.totalPages);
+      setCatPage(res.page);
+      setGenres(res.availableGenres);
+      setSelectedSpineIndex(0);
+    } catch (err: any) {
+      setCatError(err?.message || 'Could not load the library catalogue.');
+    } finally {
+      setCatLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCataloguePage(catPage);
+  }, [catPage, debouncedSearch, selectedGenre, sortBy]);
 
   const performExternalSearch = async (
     queryText: string,
@@ -148,34 +269,8 @@ export const LibraryPage: React.FC = () => {
     }
   }, [searchParams]);
 
-  // Extract all unique genres
-  const genres = useMemo(() => {
-    const set = new Set<string>();
-    books.forEach(b => b.genres.forEach(g => set.add(g)));
-    return ['All', ...Array.from(set).sort()];
-  }, [books]);
-
-  // Filter & sort books
-  const filteredBooks = useMemo(() => {
-    return books.filter(book => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch =
-        !q ||
-        book.title.toLowerCase().includes(q) ||
-        book.author.toLowerCase().includes(q) ||
-        book.description.toLowerCase().includes(q) ||
-        (book.isbn && book.isbn.toLowerCase().includes(q));
-
-      const matchesGenre =
-        selectedGenre === 'All' || book.genres.some(g => g.toLowerCase().includes(selectedGenre.toLowerCase()));
-
-      return matchesSearch && matchesGenre;
-    }).sort((a, b) => {
-      if (sortBy === 'rating') return b.rating_avg - a.rating_avg;
-      if (sortBy === 'year') return b.publication_year - a.publication_year;
-      return a.title.localeCompare(b.title);
-    });
-  }, [books, searchQuery, selectedGenre, sortBy]);
+  const spineBooks = books.slice(0, 10);
+  const activeSpineBook = spineBooks[selectedSpineIndex] || spineBooks[0];
 
   const handleTabChange = (tab: 'books' | 'reviews' | 'discovery', defaultQuery?: string) => {
     soundEngine.playClick();
@@ -317,7 +412,7 @@ export const LibraryPage: React.FC = () => {
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" />
-            <span>Volumes ({books.length})</span>
+            <span>Volumes ({catTotal || books.length})</span>
           </button>
 
           <button
@@ -614,7 +709,7 @@ export const LibraryPage: React.FC = () => {
                   Step Beyond the Sanctuary Walls
                 </h3>
                 <p className="font-sans text-sm text-[#72583E] leading-relaxed">
-                  The Dead Poets Club sanctuary curates 34 hand-selected classics. Through the Wider Stacks, you can discover millions of archival editions, digital transcriptions, and philosophic monuments from around the globe.
+                  The Dead Poets Club sanctuary curates an expanding archive of literary classics and modern editions. Through the Wider Stacks, you can also search millions of archival editions, digital transcriptions, and philosophic monuments from around the globe.
                 </p>
               </div>
 
@@ -770,7 +865,10 @@ export const LibraryPage: React.FC = () => {
                 <span className="text-[11px] font-mono font-medium text-[#72583E] uppercase">Genre</span>
                 <select
                   value={selectedGenre}
-                  onChange={e => setSelectedGenre(e.target.value)}
+                  onChange={e => {
+                    setSelectedGenre(e.target.value);
+                    setCatPage(1);
+                  }}
                   className="text-xs font-sans font-semibold bg-[#FFF9F3] border-2 border-[#A08670] text-[#443223] rounded px-3 py-1.5 outline-none focus:border-[#443223]"
                 >
                   {genres.map(g => (
@@ -786,7 +884,10 @@ export const LibraryPage: React.FC = () => {
                 <span className="text-[11px] font-mono font-medium text-[#72583E] uppercase">Sort</span>
                 <select
                   value={sortBy}
-                  onChange={e => setSortBy(e.target.value as 'title' | 'year' | 'rating')}
+                  onChange={e => {
+                    setSortBy(e.target.value as 'title' | 'year' | 'rating');
+                    setCatPage(1);
+                  }}
                   className="text-xs font-sans font-semibold bg-[#FFF9F3] border-2 border-[#A08670] text-[#443223] rounded px-3 py-1.5 outline-none focus:border-[#443223]"
                 >
                   <option value="rating">Highest Rated</option>
@@ -797,8 +898,125 @@ export const LibraryPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Horizontal Book-Spine Shelf Interaction */}
+          {!catLoading && !catError && spineBooks.length > 0 && (
+            <div className="catalog-card p-5 sm:p-6 bg-[#FCF8F2] border-2 border-[#443223] shadow-[4px_4px_0px_#443223]">
+              <div className="flex items-center justify-between mb-4">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-[#755151] font-semibold">
+                  On This Shelf · Click a Spine to Pull &amp; Inspect
+                </span>
+                <span className="font-mono text-[11px] text-[#72583E]">
+                  Showing {books.length} of {catTotal} volumes
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-end">
+                <div className="lg:col-span-7 flex flex-col items-center">
+                  <div
+                    className="w-full flex items-end justify-start sm:justify-center gap-1.5 sm:gap-2 px-2 pt-8 pb-0 overflow-x-auto select-none"
+                    role="group"
+                    aria-label="Library shelf spines"
+                  >
+                    {spineBooks.map((book, idx) => {
+                      const isSelected = selectedSpineIndex === idx;
+                      const spineColor = SPINE_PALETTE[idx % SPINE_PALETTE.length];
+                      const height = 185 + (idx % 4) * 14;
+                      return (
+                        <button
+                          key={book.id}
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playPageTurn();
+                            setSelectedSpineIndex(idx);
+                          }}
+                          aria-pressed={isSelected}
+                          aria-label={`Inspect ${book.title} by ${book.author}`}
+                          className={`book-spine flex-shrink-0 w-9 sm:w-10 px-1 py-2.5 flex items-center justify-between text-[#FAF3E8] relative font-editorial transition-transform duration-200 cursor-pointer ${
+                            isSelected ? 'active scale-105 -translate-y-2 ring-2 ring-[#E4A853]' : 'hover:-translate-y-1'
+                          }`}
+                          style={{ height: `${height}px`, backgroundColor: spineColor }}
+                        >
+                          <span className="w-full h-1 bg-[#DFC9AA]/55 mb-1.5 block" />
+                          <span className="text-[12px] font-normal tracking-wide line-clamp-1 truncate">
+                            {book.title}
+                          </span>
+                          <span className="font-mono text-[8px] text-[#DFC9AA] truncate opacity-85">
+                            {book.author}
+                          </span>
+                          <span className="w-full h-1 bg-[#DFC9AA]/55 mt-1.5 block" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="wooden-shelf w-full h-6 rounded-b-md" />
+                </div>
+
+                <div className="lg:col-span-5">
+                  <AnimatePresence mode="wait">
+                    {activeSpineBook && (
+                      <motion.div
+                        key={activeSpineBook.id}
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -8 }}
+                        transition={{ duration: 0.2 }}
+                        className="p-4 rounded bg-[#FFF9F3] border-2 border-[#443223] shadow-[3px_3px_0px_#443223] flex gap-4 items-start"
+                      >
+                        <div className="w-20 sm:w-24 flex-shrink-0">
+                          <BookCoverImage book={activeSpineBook} className="w-full" />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-[#755151]">
+                            {activeSpineBook.genres[0] || 'Literary Archive'}
+                          </span>
+                          <h3 className="font-editorial text-xl text-[#443223] leading-snug line-clamp-2">
+                            {activeSpineBook.title}
+                          </h3>
+                          <p className="font-mono text-[11px] text-[#72583E] truncate">
+                            {activeSpineBook.author} {activeSpineBook.publication_year ? `· ${activeSpineBook.publication_year}` : ''}
+                          </p>
+                          <p className="font-sans text-xs text-[#684F38] line-clamp-2 leading-relaxed">
+                            {activeSpineBook.description || 'An archival volume in the Dead Poets Club stacks.'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBook(activeSpineBook)}
+                            className="btn-primary text-xs py-1.5 px-3 mt-1"
+                          >
+                            Open Dossier →
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Error Banner */}
+          {catError && (
+            <div className="p-4 rounded bg-[#FFF0F0] border-2 border-[#C97A7E] flex items-center justify-between gap-3 text-xs text-[#5C2328]">
+              <span>{catError}</span>
+              <button
+                type="button"
+                onClick={() => loadCataloguePage(catPage)}
+                className="px-3 py-1 rounded bg-[#8B3A3E] text-[#FFF9F3] font-semibold cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Book Grid */}
-          {filteredBooks.length === 0 ? (
+          {catLoading ? (
+            <div className="catalog-card p-14 text-center bg-[#FCF8F2] border-2 border-[#443223]">
+              <Loader2 className="w-8 h-8 text-[#755151] animate-spin mx-auto mb-3" />
+              <p className="font-mono text-xs uppercase tracking-wider text-[#72583E]">
+                Unpacking the Sanctuary Stacks...
+              </p>
+            </div>
+          ) : books.length === 0 ? (
             <div className="catalog-card p-12 text-center bg-[#FCF8F2] border-2 border-dashed border-[#A08670]">
               <BookOpen className="w-12 h-12 text-[#A08670] mx-auto mb-3" />
               <h3 className="font-editorial text-2xl text-[#443223] mb-1">
@@ -812,6 +1030,7 @@ export const LibraryPage: React.FC = () => {
                   onClick={() => {
                     setSearchQuery('');
                     setSelectedGenre('All');
+                    setCatPage(1);
                   }}
                   className="btn-secondary text-xs"
                 >
@@ -829,16 +1048,130 @@ export const LibraryPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
-              {filteredBooks.map(book => (
-                <BookCard
-                  key={book.id}
-                  book={book}
-                  onSelect={setSelectedBook}
-                />
-              ))}
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+                {books.map(book => (
+                  <BookCard
+                    key={book.id}
+                    book={book}
+                    onSelect={setSelectedBook}
+                  />
+                ))}
+              </div>
+
+              {/* Catalogue Pagination */}
+              {catTotalPages > 1 && (
+                <div className="catalog-card p-4 bg-[#FCF8F2] border-2 border-[#443223] flex items-center justify-between">
+                  <button
+                    type="button"
+                    disabled={catPage <= 1 || catLoading}
+                    onClick={() => {
+                      setCatPage(p => Math.max(1, p - 1));
+                      window.scrollTo({ top: 180, behavior: 'smooth' });
+                    }}
+                    className="px-4 py-2 rounded bg-[#FFF9F3] hover:bg-[#DBC4A5] disabled:opacity-40 disabled:cursor-not-allowed border-2 border-[#443223] font-sans text-xs font-semibold text-[#443223] shadow-[2px_2px_0px_#443223] transition-all flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Previous 24</span>
+                  </button>
+
+                  <span className="font-mono text-xs font-medium text-[#443223]">
+                    Page {catPage} of {catTotalPages} ({catTotal} volumes)
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={catPage >= catTotalPages || catLoading}
+                    onClick={() => {
+                      setCatPage(p => Math.min(catTotalPages, p + 1));
+                      window.scrollTo({ top: 180, behavior: 'smooth' });
+                    }}
+                    className="px-4 py-2 rounded bg-[#FFF9F3] hover:bg-[#DBC4A5] disabled:opacity-40 disabled:cursor-not-allowed border-2 border-[#443223] font-sans text-xs font-semibold text-[#443223] shadow-[2px_2px_0px_#443223] transition-all flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Next 24</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           )}
+
+          {/* Tall Illustrated Vertical Genre Panels (Exclusively on Library Page) */}
+          <section className="pt-8 border-t-2 border-dashed border-[#A08670]/70">
+            <div className="pb-4 mb-6">
+              <div className="flex items-center gap-2 mb-1">
+                <span className="font-mono text-[11px] font-semibold text-[#755151] uppercase tracking-wider">
+                  GENRE ARCHIVES · DISTINCT IDENTITIES
+                </span>
+                <span className="font-handwritten text-base text-[#755151] italic">
+                  “Every genre carries its own soul”
+                </span>
+              </div>
+              <h2 className="type-section-title text-[#443223]">
+                Browse by Illustrated Chapter
+              </h2>
+              <p className="font-sans text-xs text-[#72583E] mt-1 max-w-2xl">
+                Select a tall bookmark panel to filter the Sanctuary catalogue by genre.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3.5">
+              {LIBRARY_GENRE_PANELS.map(g => {
+                const ArtworkComponent = g.Artwork;
+                const isSelected = selectedGenre.toLowerCase() === g.name.toLowerCase();
+                return (
+                  <button
+                    key={g.name}
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setSelectedGenre(isSelected ? 'All' : g.name);
+                      setCatPage(1);
+                      window.scrollTo({ top: 120, behavior: 'smooth' });
+                    }}
+                    className={`group p-3.5 rounded-lg flex flex-col justify-between min-h-[300px] transition-all duration-300 hover:-translate-y-2 text-left border-2 border-[#2E2118] shadow-[3px_3px_0px_#2E2118] relative overflow-hidden cursor-pointer ${
+                      isSelected ? 'ring-2 ring-[#E4A853] -translate-y-1' : ''
+                    }`}
+                    style={{
+                      backgroundColor: g.bgColor,
+                      backgroundImage: g.patternStyle,
+                    }}
+                  >
+                    <div
+                      className="w-full py-1 px-2 text-center rounded text-[10px] font-mono font-bold text-white uppercase tracking-wider shadow-sm"
+                      style={{ backgroundColor: g.accentColor }}
+                    >
+                      {g.name}
+                    </div>
+
+                    <div className="py-2 text-center flex flex-col items-center flex-1 justify-center w-full">
+                      <div className="my-2 group-hover:scale-105 transition-transform duration-300">
+                        <ArtworkComponent className="w-20 h-20" />
+                      </div>
+                      <h3
+                        className="font-editorial text-lg leading-tight mb-1 mt-1"
+                        style={{ color: g.textColor }}
+                      >
+                        {g.name}
+                      </h3>
+                      <p className="font-editorial italic text-xs leading-snug opacity-90 px-1 text-[#2E2118]">
+                        {g.quote}
+                      </p>
+                    </div>
+
+                    <div className="pt-2 border-t border-dashed border-[#2E2118]/25 text-center mt-auto w-full">
+                      <span className="font-mono text-[9px] text-[#2E2118]/75 block truncate">
+                        {g.motif}
+                      </span>
+                      <span className="font-mono text-[10px] font-bold text-[#2E2118] block mt-1">
+                        {isSelected ? 'Active Filter ✓' : 'Filter Stacks →'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         </>
       )}
 

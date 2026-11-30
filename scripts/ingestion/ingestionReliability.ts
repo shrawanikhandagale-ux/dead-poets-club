@@ -3,7 +3,7 @@
 // ==============================================================================
 
 import { SupabaseClient } from '@supabase/supabase-js';
-import { IngestionJobStatus, IngestionMetrics } from '../types/ingestion';
+import { IngestionJobStatus, IngestionMetrics } from '../../src/types/ingestion';
 
 export interface RetryOptions {
   maxRetries?: number;

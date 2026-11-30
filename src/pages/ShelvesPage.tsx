@@ -1,92 +1,114 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { localService } from '../lib/supabase';
 import { SEED_BOOKS } from '../data/seedBooks';
 import { BookCard } from '../components/books/BookCard';
 import { BookDetailModal } from '../components/books/BookDetailModal';
-import { Book, ShelfStatus, UserAnnotation } from '../types/book';
+import { Book, ReadingSession, ShelfStatus, UserAnnotation } from '../types/book';
 import { PixelAvatar } from '../components/avatar/PixelAvatar';
+import { readingService, computeReadingStatistics } from '../services/readingService';
+import { ReadingDashboard } from '../components/reading/ReadingDashboard';
 import {
   Bookmark,
   BookOpen,
   Clock,
+  PauseCircle,
   CheckCircle2,
   Archive,
-  Sparkles,
-  Flame,
   Grid3X3,
-  Feather,
   PenTool,
-  Quote,
   Trash2,
   Award,
+  BarChart2,
+  Flame,
 } from 'lucide-react';
 
 const SHELF_STATUS_TABS: { id: ShelfStatus; label: string; icon: any }[] = [
   { id: 'currently_reading', label: 'Currently Reading', icon: Clock },
+  { id: 'paused', label: 'Paused', icon: PauseCircle },
   { id: 'want_to_read', label: 'Want to Read', icon: Bookmark },
   { id: 'read', label: 'Read & Completed', icon: CheckCircle2 },
   { id: 'abandoned', label: 'Set Aside', icon: Archive },
 ];
 
 export const ShelvesPage: React.FC = () => {
-  const { user, profile, shelves } = useAuth();
-  const [activeMainTab, setActiveMainTab] = useState<'shelves' | 'annotations' | 'milestones'>('shelves');
+  const { user, profile, shelves, shelvesLoading, shelvesError, refreshShelves } = useAuth();
+  const [books, setBooks] = useState<Book[]>(SEED_BOOKS);
+  const [booksLoading, setBooksLoading] = useState<boolean>(true);
+  const [activeMainTab, setActiveMainTab] = useState<'shelves' | 'companion' | 'annotations' | 'milestones'>('shelves');
   const [activeShelfStatus, setActiveShelfStatus] = useState<ShelfStatus>('currently_reading');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const [annotations, setAnnotations] = useState<UserAnnotation[]>([]);
+  const [activeSession, setActiveSession] = useState<ReadingSession | null>(null);
+  const [sessionHistory, setSessionHistory] = useState<ReadingSession[]>([]);
+  const [readingLoading, setReadingLoading] = useState<boolean>(false);
 
-  // Private Annotations State (Section 10 & 13)
-  const [annotations, setAnnotations] = useState<UserAnnotation[]>(() => {
-    try {
-      const stored = localStorage.getItem('dpc_user_annotations');
-      if (stored) return JSON.parse(stored);
-    } catch {
-      // storage error
-    }
-    return [
-      {
-        id: 'note-default-1',
-        book_id: 'b1',
-        book_title: 'The Secret History',
-        note: 'The winter term at Hampden feels so vivid. Julian’s dialogue about beauty making us quiver has stayed with me through every re-read.',
-        created_at: '2 days ago',
-      },
-    ];
-  });
+  useEffect(() => {
+    let isMounted = true;
+    localService
+      .getBooks()
+      .then(data => {
+        if (isMounted && data && data.length > 0) {
+          setBooks(data);
+        }
+      })
+      .finally(() => {
+        if (isMounted) setBooksLoading(false);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
-  const handleDeleteAnnotation = (id: string) => {
-    const updated = annotations.filter(a => a.id !== id);
-    setAnnotations(updated);
+  const loadReadingCompanion = async () => {
+    if (!user?.id) return;
+    setReadingLoading(true);
     try {
-      localStorage.setItem('dpc_user_annotations', JSON.stringify(updated));
-    } catch {
-      // storage error
+      const [active, history, notes] = await Promise.all([
+        readingService.getActiveSession(user.id).catch(() => null),
+        readingService.getSessionHistory(user.id, 50).catch(() => []),
+        readingService.getAnnotations(user.id).catch(() => []),
+      ]);
+      setActiveSession(active);
+      setSessionHistory(history);
+      setAnnotations(notes);
+    } finally {
+      setReadingLoading(false);
     }
   };
 
-  // Real statistics derived from verified shelves and user activity
-  const completedBooksCount = shelves.filter(s => s.status === 'read').length;
-  const currentlyReadingCount = shelves.filter(s => s.status === 'currently_reading').length;
+  useEffect(() => {
+    loadReadingCompanion();
+  }, [user?.id]);
 
-  const totalPagesRead = shelves.reduce((acc, s) => {
-    const book = SEED_BOOKS.find(b => b.id === s.book_id);
-    if (s.status === 'read') return acc + (book?.pages || 320);
-    return acc + (s.progress_pages || 0);
-  }, 0);
+  const handleDeleteAnnotation = async (id: string) => {
+    if (!user?.id) return;
+    try {
+      await readingService.deleteAnnotation(user.id, id);
+      setAnnotations(prev => prev.filter(a => a.id !== id));
+    } catch {
+      // ignore error
+    }
+  };
 
-  // Average reading speed: 40-45 pages per hour
-  const loggedReadingHours = Math.max(1, Math.round(totalPagesRead / 42)) || 8;
+  const stats = computeReadingStatistics(sessionHistory, shelves);
+  const completedBooksCount = stats.completedBooksCount;
+  const loggedReadingHours =
+    stats.totalReadingSeconds > 0
+      ? (stats.totalReadingSeconds / 3600).toFixed(1)
+      : '0';
 
   // Real Crossword streak (Section 14)
-  const crosswordStreak = parseInt(localStorage.getItem('dpc_crossword_streak') || '4', 10);
+  const crosswordStreak = parseInt(localStorage.getItem('dpc_crossword_streak') || '0', 10);
 
   // Real Dear Marginalia streak (Section 9B)
-  const marginaliaStreak = parseInt(localStorage.getItem('dpc_marginalia_streak') || '5', 10);
+  const marginaliaStreak = parseInt(localStorage.getItem('dpc_marginalia_streak') || '0', 10);
 
   // Filter books in active shelf
   const shelfItems = shelves.filter(s => s.status === activeShelfStatus);
   const booksInActiveShelf = shelfItems
-    .map(item => SEED_BOOKS.find(b => b.id === item.book_id))
+    .map(item => books.find(b => b.id === item.book_id))
     .filter((b): b is Book => Boolean(b));
 
   return (
@@ -143,14 +165,14 @@ export const ShelvesPage: React.FC = () => {
               </span>
             </div>
 
-            {/* Marginalia Streak */}
+            {/* Reading Streak */}
             <div className="p-3 bg-[#FFF9F3] border-2 border-[#443223] rounded shadow-[2px_2px_0px_#443223]">
               <Flame className="w-4 h-4 text-amber-600 mx-auto mb-1" />
               <span className="font-editorial text-2xl block text-[#443223]">
-                {marginaliaStreak} Days
+                {stats.currentStreakDays} {stats.currentStreakDays === 1 ? 'Day' : 'Days'}
               </span>
               <span className="font-mono text-[10px] uppercase tracking-wider text-[#72583E] block">
-                Marginalia Streak
+                Reading Streak
               </span>
             </div>
           </div>
@@ -171,6 +193,18 @@ export const ShelvesPage: React.FC = () => {
             <Bookmark className="w-3.5 h-3.5" />
             <span>Shelved Volumes</span>
             <span className="text-[11px] font-mono opacity-80">({shelves.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveMainTab('companion')}
+            className={`px-4 py-2 rounded text-xs font-sans font-semibold transition-all border-2 cursor-pointer flex items-center gap-2 ${
+              activeMainTab === 'companion'
+                ? 'bg-[#755151] text-[#FFF9F3] border-[#443223] shadow-[3px_3px_0px_#443223]'
+                : 'bg-[#FCF8F2] text-[#443223] border-[#A08670] hover:bg-[#DBC4A5]'
+            }`}
+          >
+            <BarChart2 className="w-3.5 h-3.5" />
+            <span>Reading Companion</span>
           </button>
 
           <button
@@ -237,8 +271,28 @@ export const ShelvesPage: React.FC = () => {
             })}
           </div>
 
+          {/* Error or Loading Banner */}
+          {shelvesError && (
+            <div className="p-4 rounded bg-[#784743]/15 border-2 border-[#784743] text-xs font-sans text-[#50201d] flex items-center justify-between gap-4">
+              <span>{shelvesError}</span>
+              <button
+                type="button"
+                onClick={() => refreshShelves()}
+                className="px-3 py-1 rounded bg-[#755151] text-[#FFF9F3] font-semibold cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Grid of Shelved Books */}
-          {booksInActiveShelf.length > 0 ? (
+          {shelvesLoading || booksLoading ? (
+            <div className="catalog-card p-12 text-center bg-[#FCF8F2] border-2 border-dashed border-[#A08670]">
+              <p className="font-mono text-xs uppercase tracking-wider text-[#72583E]">
+                Consulting your library shelves...
+              </p>
+            </div>
+          ) : booksInActiveShelf.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
               {booksInActiveShelf.map(book => (
                 <BookCard key={book.id} book={book} onSelect={setSelectedBook} />
@@ -257,6 +311,36 @@ export const ShelvesPage: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+
+      {/* 3B. READING COMPANION & STATS VIEW */}
+      {activeMainTab === 'companion' && (
+        <ReadingDashboard
+          stats={stats}
+          activeSession={activeSession}
+          recentSessions={sessionHistory}
+          loading={readingLoading}
+          onPauseSession={async id => {
+            if (!user?.id) return;
+            const updated = await readingService.pauseSession(user.id, id);
+            setActiveSession(updated);
+          }}
+          onResumeSession={async id => {
+            if (!user?.id) return;
+            const updated = await readingService.resumeSession(user.id, id);
+            setActiveSession(updated);
+          }}
+          onFinishSession={async (id, opts) => {
+            if (!user?.id) return;
+            await readingService.finishSession(user.id, id, opts);
+            await Promise.all([loadReadingCompanion(), refreshShelves()]);
+          }}
+          onDiscardSession={async id => {
+            if (!user?.id) return;
+            await readingService.discardSession(user.id, id);
+            setActiveSession(null);
+          }}
+        />
       )}
 
       {/* 4. PRIVATE ANNOTATIONS VIEW (Section 10 & 13) */}

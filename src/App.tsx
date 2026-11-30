@@ -40,20 +40,63 @@ export const App: React.FC = () => {
               <Route path="/cafe" element={<CafePage />} />
               <Route path="/reviews" element={<ReviewsPage />} />
               <Route path="/margins" element={<TheMarginsPage />} />
-              <Route path="/shelves" element={<ShelvesPage />} />
-              <Route path="/my-shelf" element={<ShelvesPage />} />
+              <Route
+                path="/shelves"
+                element={
+                  <ProtectedRoute>
+                    <ShelvesPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/my-shelf"
+                element={
+                  <ProtectedRoute>
+                    <ShelvesPage />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Secondary Club Quarters & Profiles */}
               <Route path="/authors" element={<AuthorSpotlightPage />} />
+              <Route path="/authors/:authorSlug" element={<AuthorSpotlightPage />} />
               <Route path="/crossword" element={<CrosswordPage />} />
               <Route path="/poems" element={<PoemJarPage />} />
-              <Route path="/character-creator" element={<CharacterCreatorPage />} />
-              <Route path="/avatar" element={<CharacterCreatorPage />} />
+              <Route
+                path="/character-creator"
+                element={
+                  <ProtectedRoute>
+                    <CharacterCreatorPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/avatar"
+                element={
+                  <ProtectedRoute>
+                    <CharacterCreatorPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/atrium" element={<LandingPage />} />
               <Route path="/clubhouse" element={<LandingPage />} />
               <Route path="/profile/:username" element={<ProfilePage />} />
-              <Route path="/profile" element={<ProfilePage />} />
-              <Route path="/me" element={<ProfilePage />} />
+              <Route
+                path="/profile"
+                element={
+                  <ProtectedRoute>
+                    <ProfilePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/me"
+                element={
+                  <ProtectedRoute>
+                    <ProfilePage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="*" element={<NotFoundPage />} />
             </Route>
 

@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { localService, getArchetypeAvatarConfig, supabase, isSupabaseConfigured } from '../lib/supabase';
+import { profileService } from '../services/profileService';
+import { authService } from '../services/authService';
 
 describe('Batch 1: Authentication & Shelf Cloud Persistence', () => {
   beforeEach(() => {
@@ -89,7 +91,7 @@ describe('Batch 1: Authentication & Shelf Cloud Persistence', () => {
       });
 
       // Mock checkUsernameAvailable
-      vi.spyOn(localService, 'checkUsernameAvailable').mockResolvedValueOnce(true);
+      vi.spyOn(authService, 'checkUsernameAvailable').mockResolvedValueOnce(true);
 
       const result = await localService.signup(
         'new_poet@deadpoets.club',
@@ -138,7 +140,7 @@ describe('Batch 1: Authentication & Shelf Cloud Persistence', () => {
       });
 
       // Simulate profile where trigger appended collision suffix `instant_poet_9a2b`
-      vi.spyOn(localService, 'getProfile').mockResolvedValueOnce({
+      vi.spyOn(profileService, 'getProfile').mockResolvedValueOnce({
         id: mockUserId,
         username: 'instant_poet_9a2b',
         display_name: 'Instant Poet',
@@ -152,7 +154,7 @@ describe('Batch 1: Authentication & Shelf Cloud Persistence', () => {
         updated_at: new Date().toISOString(),
       });
 
-      vi.spyOn(localService, 'checkUsernameAvailable').mockResolvedValueOnce(true);
+      vi.spyOn(authService, 'checkUsernameAvailable').mockResolvedValueOnce(true);
 
       const result = await localService.signup(
         'instant@deadpoets.club',
@@ -313,6 +315,50 @@ describe('Batch 1: Authentication & Shelf Cloud Persistence', () => {
       await expect(
         localService.setBookShelf(authUserId, 'b1', 'currently_reading')
       ).rejects.toThrow(/Sanctuary archive error/);
+    });
+
+    it('returns empty shelves from Supabase without falling back to stale localStorage', async () => {
+      if (!isSupabaseConfigured || !supabase) return;
+
+      const authUserId = '00000000-0000-0000-0000-000000000002';
+      vi.spyOn(supabase, 'from').mockImplementation(((table: string) => {
+        if (table === 'shelves') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                order: vi.fn().mockResolvedValue({ data: [], error: null }),
+              }),
+            }),
+          } as any;
+        }
+        return {} as any;
+      }) as any);
+
+      const shelves = await localService.getUserShelves(authUserId);
+      expect(shelves).toEqual([]);
+    });
+
+    it('throws error when getUserShelves fails remotely instead of returning localStorage', async () => {
+      if (!isSupabaseConfigured || !supabase) return;
+
+      const authUserId = '00000000-0000-0000-0000-000000000003';
+      vi.spyOn(supabase, 'from').mockImplementation(((table: string) => {
+        if (table === 'shelves') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                order: vi.fn().mockResolvedValue({
+                  data: null,
+                  error: { message: 'JWT expired' },
+                }),
+              }),
+            }),
+          } as any;
+        }
+        return {} as any;
+      }) as any);
+
+      await expect(localService.getUserShelves(authUserId)).rejects.toThrow(/Failed to load shelves/);
     });
   });
 });

@@ -582,12 +582,18 @@ export const wikidataService = new WikidataService();
 export class GoogleBooksService {
   private apiKey: string | null = null;
 
+  private readEnvKey(): string | null {
+    const procKey = typeof process !== 'undefined' ? process.env?.GOOGLE_BOOKS_API_KEY : undefined;
+    const viteKey = (import.meta as any)?.env?.VITE_GOOGLE_BOOKS_API_KEY;
+    return procKey || viteKey || null;
+  }
+
   constructor() {
-    this.apiKey = process.env.GOOGLE_BOOKS_API_KEY || null;
+    this.apiKey = this.readEnvKey();
   }
 
   private getApiKey(): string | null {
-    return this.apiKey || process.env.GOOGLE_BOOKS_API_KEY || null;
+    return this.apiKey || this.readEnvKey();
   }
 
   public getStatus(): { isConfigured: boolean; requiresKey: boolean } {

@@ -8,11 +8,12 @@ import {
   CanonicalWork,
   CanonicalEdition,
   IngestionJobStatus,
+  IngestionJobType,
   IngestionMetrics,
   DeduplicationMatch,
-} from '../types/ingestion';
-import { CatalogueNormalizer } from './catalogueNormalizer';
-import { SEED_BOOKS } from '../data/seedBooks';
+} from '../../src/types/ingestion';
+import { CatalogueNormalizer } from '../../src/services/catalogueNormalizer';
+import { SEED_BOOKS } from '../../src/data/seedBooks';
 
 export interface PersistenceResult {
   insertedAuthors: number;
@@ -40,10 +41,12 @@ export class IngestionPersistenceService {
   private isDryRun: boolean = false;
 
   // In-memory cache of existing catalogue items for fast deduplication & ID resolution
-  private existingAuthors = new Map<string, { id: string; name: string; slug: string; olKey?: string }>();
+  private existingAuthors = new Map<string, { id: string; name: string; slug: string; olKey?: string; birthYear?: number }>();
+  private existingAuthorNames = new Map<string, { id: string; name: string; slug: string; birthYear?: number }>();
   private existingWorks = new Map<string, { id: string; title: string; author?: string; olKey?: string }>();
   private existingEditions = new Map<string, { id: string; isbn13?: string; olKey?: string }>();
   private existingIsbns = new Set<string>();
+  private worksWithCanonicalEdition = new Set<string>();
 
   constructor(options?: {
     supabaseUrl?: string;
@@ -103,62 +106,120 @@ export class IngestionPersistenceService {
         this.openLibrarySourceId = this.sourceIds.get('open_library') || null;
       }
 
-      // 2. Preload existing authors
+      // 2. Preload existing authors, aliases, and author external identifiers
       const { data: authorsData } = await this.client
         .from('authors')
-        .select('id, display_name, slug, source_record_id');
+        .select('id, display_name, slug, source_record_id, birth_year, enrichment_status');
 
       if (authorsData) {
-        for (const a of authorsData) {
-          this.existingAuthors.set(a.slug, {
+        const authorById = new Map<string, { id: string; name: string; slug: string; olKey?: string; birthYear?: number }>();
+
+        // Prefer canonical / earliest rows when indexing by normalized name
+        const sortedAuthors = (authorsData as any[]).slice().sort((a, b) => {
+          if (a.enrichment_status === 'canonical' && b.enrichment_status !== 'canonical') return -1;
+          if (b.enrichment_status === 'canonical' && a.enrichment_status !== 'canonical') return 1;
+          return 0;
+        });
+
+        for (const a of sortedAuthors) {
+          const entry = {
             id: a.id,
             name: a.display_name,
             slug: a.slug,
             olKey: a.source_record_id,
-          });
+            birthYear: typeof a.birth_year === 'number' ? a.birth_year : undefined,
+          };
+          authorById.set(a.id, entry);
+          this.existingAuthors.set(a.slug, entry);
           if (a.source_record_id) {
-            this.existingAuthors.set(a.source_record_id.replace(/^\/authors\//, ''), {
-              id: a.id,
-              name: a.display_name,
-              slug: a.slug,
-              olKey: a.source_record_id,
+            this.existingAuthors.set(a.source_record_id.replace(/^\/authors\//, ''), entry);
+          }
+          const normName = CatalogueNormalizer.normalizeAuthorName(a.display_name).displayName.toLowerCase();
+          if (normName && !this.existingAuthorNames.has(normName)) {
+            this.existingAuthorNames.set(normName, entry);
+          }
+        }
+
+        // Preload all author external_identifiers so merged/multi-ID provider keys resolve directly
+        try {
+          const { data: extAuthorRows } = await this.client
+            .from('external_identifiers')
+            .select('author_id, external_key');
+
+          if (extAuthorRows) {
+            for (const ext of extAuthorRows as any[]) {
+              if (!ext.author_id) continue;
+              const entry = authorById.get(ext.author_id);
+              const cleanKey = String(ext.external_key || '').replace(/^\/authors\//, '').trim();
+              if (entry && cleanKey && !this.existingAuthors.has(cleanKey)) {
+                this.existingAuthors.set(cleanKey, entry);
+              }
+            }
+          }
+        } catch {
+          // Non-blocking if external_identifiers is unavailable in minimal test mocks
+        }
+      }
+
+      const { data: aliasRows } = await this.client
+        .from('author_aliases')
+        .select('author_id, alias_name');
+
+      if (aliasRows) {
+        for (const al of aliasRows as any[]) {
+          const key = String(al.alias_name || '').trim().toLowerCase();
+          if (key && !this.existingAuthorNames.has(key)) {
+            this.existingAuthorNames.set(key, {
+              id: al.author_id,
+              name: al.alias_name,
+              slug: key,
             });
           }
         }
       }
 
-      // 3. Preload existing works & external identifiers
+      // 3. Preload existing works with primary author & external identifiers
       const { data: worksData } = await this.client
         .from('works')
-        .select('id, title, source_record_id');
+        .select('id, title, source_record_id, work_authors(display_order, author:authors(display_name))');
 
       if (worksData) {
-        for (const w of worksData) {
+        for (const w of worksData as any[]) {
+          const sortedAuthors = (w.work_authors || [])
+            .slice()
+            .sort((a: any, b: any) => (a.display_order ?? 0) - (b.display_order ?? 0));
+          const primaryAuthor = sortedAuthors[0]?.author?.display_name || undefined;
+
           const normKey = CatalogueNormalizer.normalizeTitle(w.title).normalizedKey;
           this.existingWorks.set(normKey, {
             id: w.id,
             title: w.title,
+            author: primaryAuthor,
             olKey: w.source_record_id,
           });
           if (w.source_record_id) {
             this.existingWorks.set(w.source_record_id.replace(/^\/works\//, ''), {
               id: w.id,
               title: w.title,
+              author: primaryAuthor,
               olKey: w.source_record_id,
             });
           }
         }
       }
 
-      // 4. Preload existing editions & ISBNs
+      // 4. Preload existing editions, ISBNs & canonical-edition ownership
       const { data: editionsData } = await this.client
         .from('editions')
-        .select('id, isbn_10, isbn_13, source_record_id');
+        .select('id, work_id, isbn_10, isbn_13, source_record_id, is_canonical_edition');
 
       if (editionsData) {
-        for (const e of editionsData) {
+        for (const e of editionsData as any[]) {
           if (e.isbn_10) this.existingIsbns.add(e.isbn_10);
           if (e.isbn_13) this.existingIsbns.add(e.isbn_13);
+          if (e.is_canonical_edition && e.work_id) {
+            this.worksWithCanonicalEdition.add(e.work_id);
+          }
           if (e.source_record_id) {
             this.existingEditions.set(e.source_record_id.replace(/^\/books\//, ''), {
               id: e.id,
@@ -177,6 +238,10 @@ export class IngestionPersistenceService {
     return this.sourceIds.get(sourceKey) || this.openLibrarySourceId;
   }
 
+  public hasCanonicalEdition(workId: string): boolean {
+    return this.worksWithCanonicalEdition.has(workId);
+  }
+
   /**
    * Persists or updates an author idempotently
    */
@@ -185,20 +250,54 @@ export class IngestionPersistenceService {
     sourceKey: string = 'open_library'
   ): Promise<{ id: string; isNew: boolean }> {
     const cleanOlKey = author.openLibraryKey.replace(/^\/(authors|gutenberg|wikidata)\//, '');
-    const cached = this.existingAuthors.get(cleanOlKey) || this.existingAuthors.get(author.slug);
+    const normDisplayName = CatalogueNormalizer.normalizeAuthorName(author.displayName).displayName.toLowerCase();
 
-    if (cached) {
-      return { id: cached.id, isNew: false };
+    const cachedByKey = this.existingAuthors.get(cleanOlKey) || this.existingAuthors.get(author.slug);
+    if (cachedByKey) {
+      return { id: cachedByKey.id, isNew: false };
+    }
+
+    // Exact normalized name / alias match (guarded by birthYear compatibility so distinct authors are never merged)
+    const cachedByName = normDisplayName ? this.existingAuthorNames.get(normDisplayName) : undefined;
+    if (cachedByName) {
+      const birthYearsConflict =
+        typeof author.birthYear === 'number' &&
+        typeof cachedByName.birthYear === 'number' &&
+        Math.abs(author.birthYear - cachedByName.birthYear) > 2;
+
+      if (!birthYearsConflict) {
+        this.existingAuthors.set(cleanOlKey, cachedByName);
+        if (!this.isDryRun && this.client) {
+          await this.linkExternalIdentifier('author', cachedByName.id, cleanOlKey, sourceKey);
+          if (author.slug && author.slug !== cachedByName.slug) {
+            try {
+              await this.client
+                .from('author_aliases')
+                .upsert(
+                  { author_id: cachedByName.id, alias_name: author.slug, alias_type: 'variant' },
+                  { onConflict: 'author_id,alias_name' }
+                );
+            } catch {
+              // Non-blocking alias preservation
+            }
+          }
+        }
+        return { id: cachedByName.id, isNew: false };
+      }
     }
 
     if (this.isDryRun || !this.client) {
       const mockId = `mock_author_${author.slug}`;
-      this.existingAuthors.set(cleanOlKey, {
+      const entry = {
         id: mockId,
         name: author.displayName,
         slug: author.slug,
         olKey: cleanOlKey,
-      });
+        birthYear: author.birthYear,
+      };
+      this.existingAuthors.set(cleanOlKey, entry);
+      this.existingAuthors.set(author.slug, entry);
+      if (normDisplayName) this.existingAuthorNames.set(normDisplayName, entry);
       return { id: mockId, isNew: true };
     }
 
@@ -508,10 +607,34 @@ export class IngestionPersistenceService {
     }
 
     if (this.isDryRun || !this.client) {
+      if (edition.isCanonicalEdition && this.worksWithCanonicalEdition.has(targetWorkId)) {
+        return { id: `existing_canonical_${targetWorkId}`, isNew: false };
+      }
       if (edition.isbn13) this.existingIsbns.add(edition.isbn13);
       if (edition.isbn10) this.existingIsbns.add(edition.isbn10);
+      if (edition.isCanonicalEdition) {
+        this.worksWithCanonicalEdition.add(targetWorkId);
+      }
       this.existingEditions.set(cleanOlKey, { id: `mock_edition_${cleanOlKey}`, isbn13: edition.isbn13, olKey: cleanOlKey });
       return { id: `mock_edition_${cleanOlKey}`, isNew: true };
+    }
+
+    // Prevent creating a second canonical edition for a work that already has one
+    if (edition.isCanonicalEdition) {
+      if (this.worksWithCanonicalEdition.has(targetWorkId)) {
+        return { id: `existing_canonical_${targetWorkId}`, isNew: false };
+      }
+      const { data: existingCanonical } = await this.client
+        .from('editions')
+        .select('id')
+        .eq('work_id', targetWorkId)
+        .eq('is_canonical_edition', true)
+        .maybeSingle();
+
+      if (existingCanonical?.id) {
+        this.worksWithCanonicalEdition.add(targetWorkId);
+        return { id: existingCanonical.id, isNew: false };
+      }
     }
 
     const normalizedPubDate = CatalogueNormalizer.normalizePublicationDate(edition.publicationDate);
@@ -547,11 +670,26 @@ export class IngestionPersistenceService {
       .select('id')
       .single();
 
-    if (error) throw error;
+    if (error) {
+      // Handle expected unique constraint collisions safely without hiding unrelated errors
+      if (error.code === '23505') {
+        const constraintText = `${error.message || ''} ${error.details || ''}`;
+        if (/uq_canonical_edition_per_work|idx_editions_isbn13_unique|idx_editions_isbn10_unique/i.test(constraintText)) {
+          if (/uq_canonical_edition_per_work/i.test(constraintText)) {
+            this.worksWithCanonicalEdition.add(targetWorkId);
+          }
+          return { id: `existing_edition_conflict_${targetWorkId}`, isNew: false };
+        }
+      }
+      throw error;
+    }
     const editionId = data.id;
 
     if (edition.isbn13) this.existingIsbns.add(edition.isbn13);
     if (edition.isbn10) this.existingIsbns.add(edition.isbn10);
+    if (edition.isCanonicalEdition) {
+      this.worksWithCanonicalEdition.add(targetWorkId);
+    }
     this.existingEditions.set(cleanOlKey, { id: editionId, isbn13: edition.isbn13, olKey: cleanOlKey });
 
     await this.linkExternalIdentifier('edition', editionId, cleanOlKey, sourceKey);
@@ -617,7 +755,9 @@ export class IngestionPersistenceService {
   public async saveJobCheckpoint(
     jobId: string,
     metrics: IngestionMetrics,
-    status: IngestionJobStatus = 'running'
+    status: IngestionJobStatus = 'running',
+    jobType: IngestionJobType = 'dump_file',
+    errorSummary?: string
   ): Promise<void> {
     if (this.isDryRun || !this.client) return;
 
@@ -637,6 +777,7 @@ export class IngestionPersistenceService {
           throughput_per_sec: metrics.throughputPerSec,
           duplicate_candidates: metrics.duplicateCandidates,
         },
+        error_summary: errorSummary || null,
         updated_at: new Date().toISOString(),
         completed_at: status === 'completed' || status === 'failed' ? new Date().toISOString() : null,
       };
@@ -644,7 +785,7 @@ export class IngestionPersistenceService {
       if (this.openLibrarySourceId) {
         payload.source_id = this.openLibrarySourceId;
       }
-      payload.job_type = 'dump_file';
+      payload.job_type = jobType;
       payload.entity_type = 'composite';
 
       await this.client.from('ingestion_jobs').upsert(payload, { onConflict: 'id' });

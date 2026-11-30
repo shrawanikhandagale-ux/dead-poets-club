@@ -16,8 +16,8 @@ import {
   OpenLibraryRawWork,
   OpenLibraryRawAuthor,
   OpenLibraryRawEdition,
-} from '../types/ingestion';
-import { CatalogueNormalizer } from './catalogueNormalizer';
+} from '../../src/types/ingestion';
+import { CatalogueNormalizer } from '../../src/services/catalogueNormalizer';
 import { IngestionPersistenceService, PersistenceResult } from './ingestionPersistence';
 
 export interface BulkWorkerConfig {

@@ -1,4 +1,4 @@
-export type ShelfStatus = 'want_to_read' | 'currently_reading' | 'read' | 'abandoned';
+export type ShelfStatus = 'want_to_read' | 'currently_reading' | 'paused' | 'read' | 'abandoned';
 
 export interface Book {
   id: string;
@@ -28,10 +28,13 @@ export interface ShelfItem {
   id: string;
   user_id: string;
   book_id: string;
+  work_id?: string;
+  edition_id?: string;
   status: ShelfStatus;
   started_at?: string;
   finished_at?: string;
   progress_pages?: number;
+  total_pages?: number;
   created_at: string;
 }
 
@@ -112,15 +115,65 @@ export interface BookRecommendation {
   views_count?: number;
 }
 
-// 10. Private User-Created Annotations
+// 10. Private User-Created Annotations (Bookmarks, Highlights & Notes)
+export type AnnotationType = 'bookmark' | 'highlight' | 'note';
+
 export interface UserAnnotation {
   id: string;
+  user_id?: string;
+  work_id?: string;
   book_id: string;
   book_title: string;
+  annotation_type?: AnnotationType;
   passage?: string;
   note: string;
   page_number?: number;
+  location_label?: string;
   created_at: string;
   updated_at?: string;
+}
+
+// 11. Reading Sessions & Progress Statistics
+export type ReadingSessionStatus = 'active' | 'paused' | 'completed' | 'discarded';
+
+export interface ReadingSession {
+  id: string;
+  user_id: string;
+  work_id: string;
+  book_id: string;
+  book_title?: string;
+  edition_id?: string;
+  status: ReadingSessionStatus;
+  started_at: string;
+  last_resumed_at?: string | null;
+  paused_at?: string | null;
+  ended_at?: string | null;
+  reading_date: string;
+  duration_seconds: number;
+  pages_start?: number | null;
+  pages_end?: number | null;
+  pages_read: number;
+  session_note?: string | null;
+  created_at: string;
+}
+
+export interface DailyReadingActivity {
+  date: string;
+  minutes: number;
+  pages: number;
+  sessions: number;
+}
+
+export interface ReadingStatistics {
+  totalReadingSeconds: number;
+  totalSessionsCount: number;
+  completedBooksCount: number;
+  currentlyReadingCount: number;
+  pausedCount: number;
+  totalPagesRead: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  weeklyActivity: DailyReadingActivity[];
+  monthlyActivity: DailyReadingActivity[];
 }
 

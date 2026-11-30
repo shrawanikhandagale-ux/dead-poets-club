@@ -6,8 +6,9 @@
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { BulkIngestionWorker } from '../src/services/bulkIngestionWorker';
-import { IngestionPersistenceService } from '../src/services/ingestionPersistence';
+import { BulkIngestionWorker } from './ingestion/bulkIngestionWorker';
+import { IngestionPersistenceService } from './ingestion/ingestionPersistence';
+import { ApiBatchIngestor, IngestionSourceKey } from './ingestion/apiSourceAdapters';
 import { IngestionFilterCriteria } from '../src/types/ingestion';
 
 // Safely attempt to load local server env files if available (Node 20+)
@@ -30,6 +31,8 @@ try {
 function parseArgs(): {
   file?: string;
   stream?: string;
+  apiQuery?: string;
+  sources?: IngestionSourceKey[];
   dryRun: boolean;
   batchSize: number;
   maxRecords?: number;
@@ -44,6 +47,8 @@ function parseArgs(): {
   const options = {
     file: undefined as string | undefined,
     stream: undefined as string | undefined,
+    apiQuery: undefined as string | undefined,
+    sources: undefined as IngestionSourceKey[] | undefined,
     dryRun: false,
     batchSize: 50,
     maxRecords: undefined as number | undefined,
@@ -65,6 +70,10 @@ function parseArgs(): {
       options.file = args[++i];
     } else if (arg === '--stream' && args[i + 1]) {
       options.stream = args[++i];
+    } else if (arg === '--api-query' && args[i + 1]) {
+      options.apiQuery = args[++i];
+    } else if (arg === '--sources' && args[i + 1]) {
+      options.sources = args[++i].split(',').map(s => s.trim()) as IngestionSourceKey[];
     } else if (arg === '--dry-run') {
       options.dryRun = true;
     } else if (arg === '--batch-size' && args[i + 1]) {
@@ -155,6 +164,26 @@ async function main() {
     supabaseServiceKey: serviceKey,
     dryRun: args.dryRun,
   });
+
+  if (args.apiQuery) {
+    console.log(`[API Batch Mode] Query: "${args.apiQuery}" | Sources: ${(args.sources || ['open_library', 'google_books', 'gutenberg']).join(', ')}\n`);
+    const ingestor = new ApiBatchIngestor(persistenceService, args.dryRun);
+    const res = await ingestor.ingestQuery({
+      query: args.apiQuery,
+      sources: args.sources,
+      limitPerSource: args.maxRecords || 20,
+    });
+    console.log('================================================================');
+    console.log('                 API BATCH INGESTION COMPLETE                   ');
+    console.log('================================================================');
+    console.log(` Inserted Authors:  ${res.insertedAuthors}`);
+    console.log(` Inserted Works:    ${res.insertedWorks}`);
+    console.log(` Inserted Editions: ${res.insertedEditions}`);
+    console.log(` Skipped (Dedupe):  ${res.skippedRecords}`);
+    console.log(` Errors:            ${res.errors.length}`);
+    console.log('================================================================\n');
+    return;
+  }
 
   const worker = new BulkIngestionWorker({
     sourceType: args.stream ? 'stream' : 'file',

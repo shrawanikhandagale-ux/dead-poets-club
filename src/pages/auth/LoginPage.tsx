@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { localService } from '../../lib/supabase';
+import { isLocalAuthFallbackAllowed } from '../../services/authService';
 import { Feather, Lock, Mail, ArrowRight, Sparkles, AlertCircle, BookOpen } from 'lucide-react';
 import { triggerInkSplatter } from '../../lib/animeAnimations';
 
@@ -208,18 +209,20 @@ export const LoginPage: React.FC = () => {
           </button>
         </form>
 
-        {/* Demo Fast Login Button */}
-        <div className="mt-6 pt-5 border-t border-[#d3a66d]/15">
-          <button
-            type="button"
-            onClick={handleDemoLogin}
-            disabled={isSubmitting || isLoading}
-            className="w-full py-2.5 px-3 rounded-lg bg-[#241e1b] hover:bg-[#2e2622] border border-[#d3a66d]/30 text-xs font-mono text-[#e8c18e] flex items-center justify-center gap-2 transition-all cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-[#d3a66d]" />
-            <span>Instant Demo: Enter as @keats_apprentice</span>
-          </button>
-        </div>
+        {/* Demo Fast Login Button (Dev/Local Mode Only) */}
+        {isLocalAuthFallbackAllowed() && (
+          <div className="mt-6 pt-5 border-t border-[#d3a66d]/15">
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              disabled={isSubmitting || isLoading}
+              className="w-full py-2.5 px-3 rounded-lg bg-[#241e1b] hover:bg-[#2e2622] border border-[#d3a66d]/30 text-xs font-mono text-[#e8c18e] flex items-center justify-center gap-2 transition-all cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#d3a66d]" />
+              <span>Instant Demo: Enter as @keats_apprentice</span>
+            </button>
+          </div>
+        )}
 
         {/* Footer Link */}
         <div className="mt-6 text-center text-xs text-[#a39b8f]">
