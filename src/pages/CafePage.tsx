@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
+  CafeMemberInteraction,
+  CafeMemberPresence,
   CafeRoomId,
+  DemoNpcPatron,
   DeskTrinketId,
   ROOM_WHISPER_MAX_LENGTH,
   RoomInteractiveObject,
@@ -14,8 +16,13 @@ import { CafeRoomSelect } from '../components/cafe/CafeRoomSelect';
 import { CafeWalkableRoom } from '../components/cafe/CafeWalkableRoom';
 import { CafeFirstPersonDesk } from '../components/cafe/CafeFirstPersonDesk';
 import { RoomWhisperComposer } from '../components/cafe/RoomWhisperComposer';
+import { CafeBookDrawer } from '../components/cafe/CafeBookDrawer';
+import { CafeNoticeboardModal } from '../components/cafe/CafeNoticeboardModal';
+import { Book } from '../types/book';
 import { soundEngine, SoundState } from '../lib/audioEngine';
+import { cafePresenceService } from '../services/cafePresenceService';
 import { useAuth } from '../context/AuthContext';
+import { useCafeCommunity } from '../hooks/useCafeCommunity';
 import {
   ArrowLeft,
   Clock,
@@ -39,9 +46,14 @@ const EXPIRY_DURATION_MS: Record<Exclude<WhisperExpiryOption, 'session'>, number
 
 export const CafePage: React.FC = () => {
   const { user, profile } = useAuth();
-  const navigate = useNavigate();
 
-  const [mode, setMode] = useState<CafeMode>('select');
+  const [mode, setMode] = useState<CafeMode>('walk');
+  const [booksDrawerOpen, setBooksDrawerOpen] = useState(false);
+  const [noticeboardOpen, setNoticeboardOpen] = useState(false);
+  const [grabbedBook, setGrabbedBook] = useState<Book | null>(null);
+  const [npcDialogueIdx, setNpcDialogueIdx] = useState(0);
+  const [remoteMembers, setRemoteMembers] = useState<CafeMemberPresence[]>([]);
+  const [presenceStatus, setPresenceStatus] = useState<'connected' | 'disconnected' | 'local'>('local');
   const [activeRoomId, setActiveRoomId] = useState<CafeRoomId>(() => {
     try {
       const saved = localStorage.getItem('dpc_cafe_room') as CafeRoomId;
@@ -112,11 +124,19 @@ export const CafePage: React.FC = () => {
 
   // Room Whispers: single active ephemeral status bubble scoped to current Cafeteria room
   const [activeWhisper, setActiveWhisper] = useState<RoomWhisper | null>(null);
-  const [mutedAuthorIds, setMutedAuthorIds] = useState<string[]>([]);
   const [reportedWhisperIds, setReportedWhisperIds] = useState<string[]>([]);
 
   const activeRoom = CAFE_ROOMS[activeRoomId];
   const userHandle = user?.username ? `@${user.username}` : profile?.display_name || 'You';
+  const community = useCafeCommunity({
+    roomId: activeRoomId,
+    userId: user?.id ?? null,
+    displayName: userHandle,
+  });
+  const combinedRoomWhispers = [
+    ...community.whispers.filter(w => !w.isSelf),
+    ...DEMO_RESIDENT_WHISPERS[activeRoomId],
+  ];
 
   // Expire active Room Whisper automatically when its TTL elapses
   useEffect(() => {
@@ -136,8 +156,53 @@ export const CafePage: React.FC = () => {
   useEffect(() => {
     return () => {
       setActiveWhisper(null);
+      cafePresenceService.leaveRoom();
     };
   }, []);
+
+  // Join Supabase Realtime Presence channel for the active café room
+  useEffect(() => {
+    if (mode === 'select' || !user?.id) {
+      setRemoteMembers([]);
+      setPresenceStatus('local');
+      return;
+    }
+
+    const spawn = savedWalkPos || CAFE_ROOMS[activeRoomId].spawnPoint;
+    cafePresenceService.joinRoom(
+      activeRoomId,
+      {
+        userId: user.id,
+        username: user.username || 'poet',
+        displayName: profile?.display_name || user.displayName || 'Member',
+        avatarConfig: profile?.avatar_config || {},
+        x: spawn.x,
+        y: spawn.y,
+        facing: 'right',
+        activity: mode === 'seated' ? 'seated' : grabbedBook ? 'reading' : 'exploring',
+        seatId: activeSeat?.id ?? null,
+        readingTitle: grabbedBook?.title ?? null,
+      },
+      {
+        onMembersChange: setRemoteMembers,
+        onConnectionStatus: setPresenceStatus,
+        onInteraction: (inter: CafeMemberInteraction) => {
+          soundEngine.playChime(659.25);
+          setInspectionToast({
+            title:
+              inter.kind === 'share_table'
+                ? `Table-Share Request from @${inter.fromUsername}`
+                : `Greeting from @${inter.fromUsername}`,
+            note: inter.text,
+          });
+        },
+      }
+    );
+
+    return () => {
+      cafePresenceService.leaveRoom();
+    };
+  }, [activeRoomId, mode === 'select', user?.id]);
 
   const handleEnterRoom = (roomId: CafeRoomId) => {
     setActiveRoomId(roomId);
@@ -165,8 +230,139 @@ export const CafePage: React.FC = () => {
     setMode('walk');
   }, []);
 
+  const handleSwitchAtmosphere = useCallback(
+    (roomId: CafeRoomId) => {
+      if (roomId === activeRoomId) return;
+      soundEngine.playChime(523.25);
+      setActiveRoomId(roomId);
+      setActiveWhisper(null);
+      setInspectionToast(null);
+      if (mode === 'seated') {
+        const nextSeat = CAFE_ROOMS[roomId].seats[0] || null;
+        setActiveSeat(nextSeat);
+      }
+      try {
+        localStorage.setItem('dpc_cafe_room', roomId);
+      } catch {}
+      if (soundState.isPlaying) {
+        soundEngine.playRoomPreset(CAFE_ROOMS[roomId].soundPreset);
+      }
+    },
+    [activeRoomId, mode, soundState.isPlaying]
+  );
+
+  const handleRequestShareTable = useCallback(
+    (seat: RoomSeat, playerPos: { x: number; y: number }) => {
+      setSavedWalkPos(playerPos);
+      setInspectionToast({
+        title: `Shared Table · ${seat.occupiedBy || 'Resident Reader'}`,
+        note: `“Pull up the opposite chair — ${seat.whisper}”`,
+        actionLabel: 'Share This Table',
+        onAction: () => {
+          setActiveSeat(seat);
+          setInspectionToast(null);
+          setMode('seated');
+        },
+      });
+    },
+    []
+  );
+
+  const handleInteractNpc = useCallback(
+    (npc: DemoNpcPatron) => {
+      const line = npc.thoughts[npcDialogueIdx % npc.thoughts.length];
+      setNpcDialogueIdx(prev => prev + 1);
+      setInspectionToast({
+        title: `${npc.name} · ${npc.roleLabel} (Reading: ${npc.readingBook})`,
+        note: `“${line}”`,
+      });
+    },
+    [npcDialogueIdx]
+  );
+
+  // Sync seat / reading activity transitions immediately to Presence
+  useEffect(() => {
+    if (mode === 'select' || !user?.id || presenceStatus !== 'connected') return;
+    const pos =
+      mode === 'seated' && activeSeat
+        ? { x: activeSeat.x, y: activeSeat.y }
+        : savedWalkPos || CAFE_ROOMS[activeRoomId].spawnPoint;
+
+    cafePresenceService.trackActivityChange({
+      username: user.username || 'poet',
+      displayName: profile?.display_name || user.displayName || 'Member',
+      avatarConfig: profile?.avatar_config || {},
+      x: pos.x,
+      y: pos.y,
+      facing: activeSeat?.facing || 'right',
+      isWalking: false,
+      activity: mode === 'seated' ? 'seated' : grabbedBook ? 'reading' : 'exploring',
+      seatId: mode === 'seated' ? activeSeat?.id ?? null : null,
+      readingTitle: grabbedBook?.title ?? null,
+    });
+  }, [mode, activeSeat?.id, grabbedBook?.id, presenceStatus]);
+
+  const handlePositionChange = useCallback(
+    (pos: { x: number; y: number; facing: 'left' | 'right'; isWalking: boolean }) => {
+      if (!user?.id) return;
+      cafePresenceService.updateSelfState({
+        username: user.username || 'poet',
+        displayName: profile?.display_name || user.displayName || 'Member',
+        avatarConfig: profile?.avatar_config || {},
+        x: pos.x,
+        y: pos.y,
+        facing: pos.facing,
+        isWalking: pos.isWalking,
+        activity: mode === 'seated' ? 'seated' : grabbedBook ? 'reading' : 'exploring',
+        seatId: activeSeat?.id ?? null,
+        readingTitle: grabbedBook?.title ?? null,
+      });
+    },
+    [user?.id, user?.username, user?.displayName, profile?.display_name, profile?.avatar_config, mode, grabbedBook, activeSeat?.id]
+  );
+
+  const handleInteractMember = useCallback(
+    async (member: CafeMemberPresence) => {
+      if (!user?.id) {
+        setInspectionToast({
+          title: `@${member.username}`,
+          note: 'Sign in to greet fellow club members in the café.',
+        });
+        return;
+      }
+      const isSeated = member.activity === 'seated';
+      const msg = isSeated
+        ? `May I share your table, @${member.username}?`
+        : `Warm evening, @${member.username}. Enjoying the rain?`;
+      await cafePresenceService.sendMemberInteraction(
+        member.userId,
+        user.username || 'poet',
+        isSeated ? 'share_table' : 'greet',
+        msg
+      );
+      if (isSeated) {
+        await community.handleRequestTableShare(
+          member.userId,
+          member.displayName,
+          member.seatId ?? null,
+          msg
+        );
+      }
+      setInspectionToast({
+        title: `Sent to @${member.username}`,
+        note: msg,
+      });
+    },
+    [user?.id, user?.username, community.handleRequestTableShare]
+  );
+
   const handleInspectObject = useCallback(
     (obj: RoomInteractiveObject) => {
+      if (obj.kind === 'noticeboard') {
+        setNoticeboardOpen(true);
+        return;
+      }
+
       if (obj.actionType === 'open_whispers') {
         setWhispersOpen(true);
         setInspectionToast({
@@ -191,13 +387,8 @@ export const CafePage: React.FC = () => {
         return;
       }
 
-      if (obj.actionType === 'open_library') {
-        setInspectionToast({
-          title: obj.label,
-          note: obj.inspectionNote,
-          actionLabel: 'Visit Library',
-          onAction: () => navigate('/library'),
-        });
+      if (obj.actionType === 'open_library' || obj.kind === 'bookshelf') {
+        setBooksDrawerOpen(true);
         return;
       }
 
@@ -206,7 +397,7 @@ export const CafePage: React.FC = () => {
         note: obj.inspectionNote,
       });
     },
-    [activeRoom.soundPreset, navigate, soundState.isPlaying]
+    [activeRoom.soundPreset, soundState.isPlaying]
   );
 
   const handlePublishWhisper = useCallback(
@@ -229,21 +420,28 @@ export const CafePage: React.FC = () => {
         expiryOption,
         isSelf: true,
       });
+      if (user?.id) {
+        void community.handlePublishWhisper(cleaned, expiryOption);
+      }
     },
-    [activeRoomId, user?.id, userHandle]
+    [activeRoomId, user?.id, userHandle, community.handlePublishWhisper]
   );
 
   const handleClearWhisper = useCallback(() => {
     soundEngine.playClick();
     setActiveWhisper(null);
-  }, []);
+    if (user?.id) {
+      void community.handleClearWhisper();
+    }
+  }, [user?.id, community.handleClearWhisper]);
 
-  const handleToggleMuteAuthor = useCallback((authorId: string) => {
-    soundEngine.playClick();
-    setMutedAuthorIds(prev =>
-      prev.includes(authorId) ? prev.filter(id => id !== authorId) : [...prev, authorId]
-    );
-  }, []);
+  const handleToggleMuteAuthor = useCallback(
+    (authorId: string) => {
+      soundEngine.playClick();
+      community.handleToggleMuteAuthor(authorId);
+    },
+    [community.handleToggleMuteAuthor]
+  );
 
   const handleReportWhisper = useCallback((whisperId: string) => {
     soundEngine.playClick();
@@ -279,17 +477,43 @@ export const CafePage: React.FC = () => {
           </button>
 
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-editorial text-2xl sm:text-3xl font-normal text-[#2E2118]">
                 {activeRoom.name}
               </h1>
-              <span className="hidden sm:inline font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-[#EFE2CF] border border-[#B59C84] text-[#684F38]">
-                {mode === 'seated' ? 'Seated POV' : 'Exploring'}
+              <span className="font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-[#EFE2CF] border border-[#B59C84] text-[#684F38]">
+                {mode === 'seated' && activeSeat
+                  ? `Seated · ${activeSeat.label}`
+                  : 'Exploring'}
+              </span>
+              {grabbedBook && (
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[#3A4435] text-[#FAF3E8]">
+                  Reading: {grabbedBook.title}
+                </span>
+              )}
+              <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[#1B1410] text-[#E4A853] border border-[#7C5C40]">
+                {presenceStatus === 'connected'
+                  ? `Live · ${remoteMembers.length + 1} in room`
+                  : 'Local Sanctuary'}
               </span>
             </div>
-            <p className="text-xs font-sans text-[#684F38] hidden sm:block">
-              {activeRoom.subtitle} · {activeRoom.demoPatrons.length} demo residents
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+              {(['athenaeum', 'conservatory', 'nocturne'] as CafeRoomId[]).map(rId => (
+                <button
+                  key={rId}
+                  type="button"
+                  onClick={() => handleSwitchAtmosphere(rId)}
+                  aria-pressed={activeRoomId === rId}
+                  className={`px-2 py-0.5 rounded font-mono text-[10px] uppercase tracking-wider border cursor-pointer transition-colors ${
+                    activeRoomId === rId
+                      ? 'bg-[#6E3E44] text-[#FAF3E8] border-[#2E2118]'
+                      : 'bg-[#FCF7EE] text-[#684F38] border-[#B59C84] hover:border-[#2E2118]'
+                  }`}
+                >
+                  {CAFE_ROOMS[rId].name.replace('The ', '')}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -377,10 +601,15 @@ export const CafePage: React.FC = () => {
                   quietMode={quietMode}
                   initialPosition={savedWalkPos}
                   playerWhisper={activeWhisper && activeWhisper.roomId === activeRoomId ? activeWhisper : null}
-                  residentWhispers={DEMO_RESIDENT_WHISPERS[activeRoomId]}
-                  mutedAuthorIds={mutedAuthorIds}
+                  residentWhispers={combinedRoomWhispers}
+                  mutedAuthorIds={community.mutedAuthorIds}
+                  remoteMembers={remoteMembers}
+                  onPositionChange={handlePositionChange}
+                  onInteractMember={handleInteractMember}
                   onSitAtSeat={handleSitAtSeat}
                   onInspectObject={handleInspectObject}
+                  onInteractNpc={handleInteractNpc}
+                  onRequestShareTable={handleRequestShareTable}
                 />
               </motion.div>
             ) : (
@@ -458,15 +687,16 @@ export const CafePage: React.FC = () => {
           </AnimatePresence>
         </div>
 
-        {/* Collapsible Room Whisper Bubble Composer */}
+        {/* Collapsible Room Whisper & Community Drawer */}
         {whispersOpen && (
           <div className="lg:col-span-4">
             <RoomWhisperComposer
               room={activeRoom}
               userHandle={userHandle}
+              currentUserId={user?.id ?? null}
               activeWhisper={activeWhisper && activeWhisper.roomId === activeRoomId ? activeWhisper : null}
-              roomResidentsWhispers={DEMO_RESIDENT_WHISPERS[activeRoomId]}
-              mutedAuthorIds={mutedAuthorIds}
+              roomResidentsWhispers={combinedRoomWhispers}
+              mutedAuthorIds={community.mutedAuthorIds}
               reportedWhisperIds={reportedWhisperIds}
               quietMode={quietMode}
               onPublishWhisper={handlePublishWhisper}
@@ -474,10 +704,50 @@ export const CafePage: React.FC = () => {
               onToggleMuteAuthor={handleToggleMuteAuthor}
               onReportWhisper={(whisperId) => handleReportWhisper(whisperId)}
               onClose={() => setWhispersOpen(false)}
+              chatMessages={community.messages}
+              hasMoreMessages={community.hasMoreMessages}
+              chatLoading={community.chatLoading}
+              chatError={community.chatError}
+              communityError={community.communityError}
+              schemaPending={community.schemaPending}
+              actionFeedback={community.actionFeedback}
+              presenceStatus={presenceStatus}
+              onSendChatMessage={community.handleSendChatMessage}
+              onDeleteChatMessage={community.handleDeleteChatMessage}
+              onLoadOlderMessages={community.loadOlderMessages}
+              readingTogether={community.readingTogether}
+              currentBookTitle={grabbedBook?.title ?? null}
+              onJoinReadingTogether={(title, status) => community.handleJoinReadingTogether(title, status, grabbedBook?.id ?? null)}
+              onLeaveReadingTogether={community.handleLeaveReadingTogether}
+              tableRequests={community.tableRequests}
+              onRespondTableShare={community.handleRespondTableShare}
+              onSubmitReport={community.handleReport}
             />
           </div>
         )}
       </div>
+      <CafeBookDrawer
+        isOpen={booksDrawerOpen}
+        currentBookId={grabbedBook?.id}
+        onGrabBook={book => setGrabbedBook(book)}
+        onClose={() => setBooksDrawerOpen(false)}
+      />
+
+      <CafeNoticeboardModal
+        isOpen={noticeboardOpen}
+        room={activeRoom}
+        residentWhispers={combinedRoomWhispers}
+        notices={community.notices}
+        gatherings={community.gatherings}
+        currentUserId={user?.id ?? null}
+        onCreateNotice={community.handleCreateNotice}
+        onDeleteNotice={community.handleDeleteNotice}
+        onCreateGathering={community.handleCreateGathering}
+        onCancelGathering={community.handleCancelGathering}
+        onRsvpGathering={community.handleRsvpGathering}
+        onOpenWhispers={() => setWhispersOpen(true)}
+        onClose={() => setNoticeboardOpen(false)}
+      />
     </div>
   );
 };

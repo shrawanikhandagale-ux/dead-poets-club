@@ -61,6 +61,8 @@ export const CAFE_ROOMS: Record<CafeRoomId, CafeRoomDefinition> = {
         facing: 'right',
         whisper: 'Shared silence, separate tragedies.',
         seatStyle: 'desk_chair',
+        occupiedBy: 'Julian Vance',
+        shareable: true,
       },
       {
         id: 'ath-alcove-desk',

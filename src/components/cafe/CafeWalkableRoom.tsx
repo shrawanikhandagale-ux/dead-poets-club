@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CafeMemberPresence,
   CafeRoomDefinition,
   DemoNpcPatron,
   RectBox,
@@ -24,6 +25,16 @@ interface CafeWalkableRoomProps {
   mutedAuthorIds?: string[];
   onSitAtSeat: (seat: RoomSeat, playerPos: { x: number; y: number }) => void;
   onInspectObject: (obj: RoomInteractiveObject) => void;
+  onInteractNpc?: (npc: DemoNpcPatron) => void;
+  onRequestShareTable?: (seat: RoomSeat, playerPos: { x: number; y: number }) => void;
+  remoteMembers?: CafeMemberPresence[];
+  onPositionChange?: (state: {
+    x: number;
+    y: number;
+    facing: 'left' | 'right';
+    isWalking: boolean;
+  }) => void;
+  onInteractMember?: (member: CafeMemberPresence) => void;
 }
 
 const PLAYER_SPEED = 230; // px per second in 1000x600 space
@@ -48,6 +59,11 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
   mutedAuthorIds = [],
   onSitAtSeat,
   onInspectObject,
+  onInteractNpc,
+  onRequestShareTable,
+  remoteMembers = [],
+  onPositionChange,
+  onInteractMember,
 }) => {
   const { user, profile } = useAuth();
   const stageRef = useRef<HTMLDivElement>(null);
@@ -118,6 +134,29 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
       return { type: 'seat' as const, item: bestSeat.seat, dist: bestSeat.dist };
     }
 
+    let bestMember: { member: CafeMemberPresence; dist: number } | null = null;
+    for (const m of remoteMembers) {
+      const dist = Math.hypot(playerPos.x - m.x, playerPos.y - m.y);
+      if (dist <= INTERACT_RADIUS && (!bestMember || dist < bestMember.dist)) {
+        bestMember = { member: m, dist };
+      }
+    }
+    if (bestMember) {
+      return { type: 'member' as const, item: bestMember.member, dist: bestMember.dist };
+    }
+
+    let bestNpc: { npc: DemoNpcPatron; dist: number } | null = null;
+    for (const npc of room.demoPatrons) {
+      const live = npcState[npc.id] || { x: npc.x, y: npc.y };
+      const dist = Math.hypot(playerPos.x - live.x, playerPos.y - live.y);
+      if (dist <= INTERACT_RADIUS && (!bestNpc || dist < bestNpc.dist)) {
+        bestNpc = { npc, dist };
+      }
+    }
+    if (bestNpc) {
+      return { type: 'npc' as const, item: bestNpc.npc, dist: bestNpc.dist };
+    }
+
     let bestObj: { obj: RoomInteractiveObject; dist: number } | null = null;
     for (const o of room.objects) {
       const cx = o.x + o.w / 2;
@@ -132,7 +171,11 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
     }
 
     return null;
-  }, [playerPos, room.seats, room.objects]);
+  }, [playerPos, room.seats, room.objects, remoteMembers, npcState]);
+
+  useEffect(() => {
+    onPositionChange?.({ x: playerPos.x, y: playerPos.y, facing, isWalking });
+  }, [playerPos.x, playerPos.y, facing, isWalking, onPositionChange]);
 
   const nearbyRef = useRef(nearbyTarget);
   nearbyRef.current = nearbyTarget;
@@ -153,7 +196,19 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
         if (near?.type === 'seat') {
           e.preventDefault();
           soundEngine.playChime(659.25);
-          onSitAtSeat(near.item, playerRef.current);
+          if (near.item.occupiedBy && near.item.shareable && onRequestShareTable) {
+            onRequestShareTable(near.item, playerRef.current);
+          } else {
+            onSitAtSeat(near.item, playerRef.current);
+          }
+        } else if (near?.type === 'member' && onInteractMember) {
+          e.preventDefault();
+          soundEngine.playClick();
+          onInteractMember(near.item);
+        } else if (near?.type === 'npc' && onInteractNpc) {
+          e.preventDefault();
+          soundEngine.playClick();
+          onInteractNpc(near.item);
         } else if (near?.type === 'object') {
           e.preventDefault();
           soundEngine.playClick();
@@ -384,7 +439,11 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
               onClick={e => {
                 e.stopPropagation();
                 soundEngine.playChime(659.25);
-                onSitAtSeat(seat, playerPos);
+                if (seat.occupiedBy && seat.shareable && onRequestShareTable) {
+                  onRequestShareTable(seat, playerPos);
+                } else {
+                  onSitAtSeat(seat, playerPos);
+                }
               }}
               style={{
                 left: `${(seat.x / 1000) * 100}%`,
@@ -413,7 +472,7 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
                     : 'opacity-0 group-hover:opacity-100 bg-[#140F0C]/90 text-[#FAF3E8] border-[#7C5C40]'
                 }`}
               >
-                {seat.label}
+                {seat.occupiedBy ? `${seat.label} · Shared (${seat.occupiedBy})` : seat.label}
               </span>
             </button>
           );
@@ -436,14 +495,21 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
             (activeThoughtIdx + idx) % 2 === 0;
 
           return (
-            <div
+            <button
               key={npc.id}
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                soundEngine.playClick();
+                onInteractNpc?.(npc);
+              }}
               style={{
                 left: `${(live.x / 1000) * 100}%`,
                 top: `${(live.y / 600) * 100}%`,
                 zIndex: showBubble ? Math.round(live.y) + 8 : Math.round(live.y),
               }}
-              className="absolute -translate-x-1/2 -translate-y-3/4 flex flex-col items-center pointer-events-none"
+              aria-label={`Speak with ${npc.name}`}
+              className="absolute -translate-x-1/2 -translate-y-3/4 flex flex-col items-center cursor-pointer group"
             >
               <AnimatePresence>
                 {showBubble && (
@@ -471,9 +537,47 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
                 <span>{npc.name}</span>
                 <span className="font-mono text-[9px] text-[#9E856E] uppercase">· Demo</span>
               </div>
-            </div>
+            </button>
           );
         })}
+
+        {/* Live Connected DPC Members (Supabase Realtime Presence) */}
+        {remoteMembers.map(member => (
+          <button
+            key={member.userId}
+            type="button"
+            onClick={e => {
+              e.stopPropagation();
+              soundEngine.playClick();
+              onInteractMember?.(member);
+            }}
+            style={{
+              left: `${(member.x / 1000) * 100}%`,
+              top: `${(member.y / 600) * 100}%`,
+              zIndex: Math.round(member.y) + 2,
+            }}
+            aria-label={`Greet @${member.username}`}
+            className="absolute -translate-x-1/2 -translate-y-3/4 flex flex-col items-center cursor-pointer group"
+          >
+            <div className="absolute bottom-3 w-8 h-2.5 rounded-full bg-black/45 blur-[1px]" />
+            <PixelAvatar
+              config={member.avatarConfig}
+              viewMode={member.activity === 'seated' ? 'seated' : 'full'}
+              customWidth={46}
+              facing={member.facing}
+              isWalking={member.isWalking}
+              animateIdle={!member.isWalking}
+            />
+            <div className="mt-0.5 px-2 py-0.5 rounded bg-[#233242]/95 border border-[#E4A853] text-[11px] font-sans font-semibold text-[#FAF3E8] flex items-center gap-1 whitespace-nowrap shadow-sm">
+              <span>@{member.username}</span>
+              {member.readingTitle ? (
+                <span className="font-mono text-[9px] text-[#E4A853]">· Reading</span>
+              ) : member.activity === 'seated' ? (
+                <span className="font-mono text-[9px] text-[#E4A853]">· Seated</span>
+              ) : null}
+            </div>
+          </button>
+        ))}
 
         {/* Controllable Player Pixel Avatar */}
         <div
@@ -522,7 +626,15 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
             </kbd>
             <span className="font-mono text-xs">
               {nearbyTarget.type === 'seat'
-                ? `Sit at ${nearbyTarget.item.label}`
+                ? nearbyTarget.item.occupiedBy
+                  ? `Ask to share ${nearbyTarget.item.label}`
+                  : `Sit at ${nearbyTarget.item.label}`
+                : nearbyTarget.type === 'member'
+                ? nearbyTarget.item.activity === 'seated'
+                  ? `Ask @${nearbyTarget.item.username} to share table`
+                  : `Greet @${nearbyTarget.item.username}`
+                : nearbyTarget.type === 'npc'
+                ? `Speak with ${nearbyTarget.item.name}`
                 : `${nearbyTarget.item.promptText} (${nearbyTarget.item.label})`}
             </span>
             <button
@@ -531,15 +643,35 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
                 e.stopPropagation();
                 if (nearbyTarget.type === 'seat') {
                   soundEngine.playChime(659.25);
-                  onSitAtSeat(nearbyTarget.item, playerPos);
-                } else {
+                  if (nearbyTarget.item.occupiedBy && nearbyTarget.item.shareable && onRequestShareTable) {
+                    onRequestShareTable(nearbyTarget.item, playerPos);
+                  } else {
+                    onSitAtSeat(nearbyTarget.item, playerPos);
+                  }
+                } else if (nearbyTarget.type === 'member' && onInteractMember) {
+                  soundEngine.playClick();
+                  onInteractMember(nearbyTarget.item);
+                } else if (nearbyTarget.type === 'npc' && onInteractNpc) {
+                  soundEngine.playClick();
+                  onInteractNpc(nearbyTarget.item);
+                } else if (nearbyTarget.type === 'object') {
                   soundEngine.playClick();
                   onInspectObject(nearbyTarget.item);
                 }
               }}
               className="ml-1 px-2.5 py-0.5 rounded bg-[#6E3E44] hover:bg-[#824B52] text-xs font-sans font-semibold cursor-pointer"
             >
-              {nearbyTarget.type === 'seat' ? 'Sit' : 'Inspect'}
+              {nearbyTarget.type === 'seat'
+                ? nearbyTarget.item.occupiedBy
+                  ? 'Share'
+                  : 'Sit'
+                : nearbyTarget.type === 'member'
+                ? nearbyTarget.item.activity === 'seated'
+                  ? 'Share'
+                  : 'Greet'
+                : nearbyTarget.type === 'npc'
+                ? 'Talk'
+                : 'Inspect'}
             </button>
           </div>
         )}
@@ -547,7 +679,7 @@ export const CafeWalkableRoom: React.FC<CafeWalkableRoomProps> = ({
         {/* Mobile Touch D-Pad (shown on touch / smaller screens) */}
         <div
           onClick={e => e.stopPropagation()}
-          className="md:hidden absolute bottom-3 right-3 z-30 grid grid-cols-3 gap-1 w-24 h-24 opacity-90"
+          className="md:hidden absolute bottom-3 right-3 z-30 grid grid-cols-3 gap-1 w-24 h-24 opacity-90 touch-none"
         >
           <div />
           <button
