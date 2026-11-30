@@ -68,12 +68,40 @@ export interface Profile {
   username: string;
   display_name: string;
   bio: string;
+  literary_intro?: string;
   reading_goal: number;
   books_read_count: number;
   favorite_genres: string[];
+  favorite_books?: string[];
+  favorite_authors?: string[];
+  avatar_url?: string | null;
+  bag_items?: string[];
   privacy_settings: PrivacySettings;
   avatar_config: AvatarConfig;
   created_at: string;
   updated_at: string;
+}
+
+export interface ContentReshare {
+  id: string;
+  user_id: string;
+  content_type: 'quote' | 'flashcard';
+  quote_id?: string | null;
+  flashcard_id?: string | null;
+  commentary?: string | null;
+  text: string;
+  author_name?: string | null;
+  author_slug?: string | null;
+  work_title?: string | null;
+  work_id?: string | null;
+  attribution?: string | null;
+  source_removed?: boolean;
+  created_at: string;
+}
+
+export interface PublicReadingSummary {
+  total_reading_seconds: number;
+  completed_sessions: number;
+  total_pages_read: number;
 }
 

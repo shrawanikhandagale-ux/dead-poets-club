@@ -2,7 +2,10 @@ import React, { useState } from 'react';
 import { AuthorFlashcard, AuthorQuote } from '../../types/author';
 import { soundEngine } from '../../lib/audioEngine';
 import { useReducedMotion } from 'motion/react';
-import { Feather, Quote, RotateCw, ChevronLeft, ChevronRight, BookOpen } from 'lucide-react';
+import { Feather, Quote, RotateCw, ChevronLeft, ChevronRight, BookOpen, Repeat2, Check } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { reshareService } from '../../services/reshareService';
+import { isUuid } from '../../lib/safeStorage';
 
 interface QuoteFlashcardDeckProps {
   authorName: string;
@@ -24,8 +27,14 @@ export const QuoteFlashcardDeck: React.FC<QuoteFlashcardDeckProps> = ({
   quotes,
   flashcards,
 }) => {
+  const { user } = useAuth();
   const [cardIndex, setCardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [reshareOpen, setReshareOpen] = useState(false);
+  const [reshareCommentary, setReshareCommentary] = useState('');
+  const [reshareBusy, setReshareBusy] = useState(false);
+  const [resharedIds, setResharedIds] = useState<Record<string, boolean>>({});
+  const [reshareError, setReshareError] = useState<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
 
   const cards: UnifiedCard[] = [
@@ -204,6 +213,73 @@ export const QuoteFlashcardDeck: React.FC<QuoteFlashcardDeckProps> = ({
           )}
         </div>
       </button>
+
+      {user && isUuid(activeCard.id) && (
+        <div className="pt-1 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setReshareError(null);
+                setReshareOpen(o => !o);
+              }}
+              disabled={Boolean(resharedIds[activeCard.id])}
+              className="font-mono text-[11px] text-[#755151] hover:text-[#443223] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {resharedIds[activeCard.id] ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-green-700" />
+                  <span>Reshared to My Corner</span>
+                </>
+              ) : (
+                <>
+                  <Repeat2 className="w-3.5 h-3.5" />
+                  <span>Reshare to My Corner</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {reshareOpen && !resharedIds[activeCard.id] && (
+            <div className="p-3 bg-[#FCF8F2] border-2 border-[#443223] rounded flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                maxLength={500}
+                value={reshareCommentary}
+                onChange={e => setReshareCommentary(e.target.value)}
+                placeholder="Optional personal note..."
+                className="flex-1 px-2.5 py-1 text-xs font-sans bg-[#FFF9F3] border border-[#A08670] rounded text-[#443223]"
+              />
+              <button
+                type="button"
+                disabled={reshareBusy}
+                onClick={async () => {
+                  setReshareError(null);
+                  setReshareBusy(true);
+                  try {
+                    if (activeCard.kind === 'quote') {
+                      await reshareService.reshareQuote(user.id, activeCard.id, reshareCommentary);
+                    } else {
+                      await reshareService.reshareFlashcard(user.id, activeCard.id, reshareCommentary);
+                    }
+                    setResharedIds(prev => ({ ...prev, [activeCard.id]: true }));
+                    setReshareCommentary('');
+                    setReshareOpen(false);
+                  } catch (err: any) {
+                    setReshareError(err?.message || 'Could not reshare.');
+                  } finally {
+                    setReshareBusy(false);
+                  }
+                }}
+                className="btn-primary text-xs py-1 px-3 cursor-pointer disabled:opacity-50"
+              >
+                {reshareBusy ? 'Saving...' : 'Confirm Reshare'}
+              </button>
+            </div>
+          )}
+          {reshareError && <p className="text-[11px] font-sans text-[#784743]">{reshareError}</p>}
+        </div>
+      )}
     </section>
   );
 };
