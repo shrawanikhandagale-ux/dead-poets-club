@@ -29,7 +29,10 @@ export const MobileNav: React.FC = () => {
   };
 
   return (
-    <nav className="lg:hidden fixed bottom-0 inset-x-0 bg-[#1A1614] border-t border-[#382D24] z-40 px-2 py-2 flex items-center justify-around shadow-[0px_-2px_12px_rgba(0,0,0,0.4)]">
+    <nav
+      aria-label="Mobile Navigation"
+      className="lg:hidden fixed bottom-0 inset-x-0 bg-[#1A1614] border-t border-[#382D24] z-40 px-2 py-2 flex items-center justify-around shadow-[0px_-2px_12px_rgba(0,0,0,0.4)]"
+    >
       {navItems.map(item => {
         const Icon = item.icon;
         const isActive = isItemActive(item.path);
