@@ -8,6 +8,7 @@ import { BookDetailModal } from '../components/books/BookDetailModal';
 import { Book, ReadingSession, ShelfStatus, UserAnnotation } from '../types/book';
 import { PixelAvatar } from '../components/avatar/PixelAvatar';
 import { readingService, computeReadingStatistics } from '../services/readingService';
+import { fetchUserMarginaliaStreak } from '../services/marginaliaService';
 import { ReadingDashboard } from '../components/reading/ReadingDashboard';
 import {
   Bookmark,
@@ -43,6 +44,9 @@ export const ShelvesPage: React.FC = () => {
   const [activeSession, setActiveSession] = useState<ReadingSession | null>(null);
   const [sessionHistory, setSessionHistory] = useState<ReadingSession[]>([]);
   const [readingLoading, setReadingLoading] = useState<boolean>(false);
+  const [marginaliaStreak, setMarginaliaStreak] = useState<number>(0);
+  const [marginaliaStreakLoading, setMarginaliaStreakLoading] = useState<boolean>(false);
+  const [marginaliaStreakError, setMarginaliaStreakError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -82,6 +86,35 @@ export const ShelvesPage: React.FC = () => {
     loadReadingCompanion();
   }, [user?.id]);
 
+  useEffect(() => {
+    let active = true;
+    if (!user?.id) {
+      setMarginaliaStreak(0);
+      setMarginaliaStreakError(null);
+      setMarginaliaStreakLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setMarginaliaStreakLoading(true);
+    setMarginaliaStreakError(null);
+    void fetchUserMarginaliaStreak(user.id).then(res => {
+      if (!active) return;
+      setMarginaliaStreakLoading(false);
+      if (res.error) {
+        setMarginaliaStreak(0);
+        setMarginaliaStreakError(res.error);
+      } else {
+        setMarginaliaStreak(res.data);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
   const handleDeleteAnnotation = async (id: string) => {
     if (!user?.id) return;
     try {
@@ -101,9 +134,6 @@ export const ShelvesPage: React.FC = () => {
 
   // Real Crossword streak (Section 14)
   const crosswordStreak = parseInt(localStorage.getItem('dpc_crossword_streak') || '0', 10);
-
-  // Real Dear Marginalia streak (Section 9B)
-  const marginaliaStreak = parseInt(localStorage.getItem('dpc_marginalia_streak') || '0', 10);
 
   // Filter books in active shelf
   const shelfItems = shelves.filter(s => s.status === activeShelfStatus);
@@ -450,6 +480,24 @@ export const ShelvesPage: React.FC = () => {
               </h4>
               <p className="font-sans text-sm text-[#72583E] mt-1">
                 {crosswordStreak} consecutive literary crosswords solved.
+              </p>
+            </div>
+
+            <div className="p-5 bg-[#FCF8F2] border-2 border-[#443223] rounded shadow-[3px_3px_0px_#443223]">
+              <div className="w-10 h-10 rounded bg-amber-700/15 border border-amber-700 flex items-center justify-center mb-3 text-amber-700">
+                <Flame className="w-5 h-5" />
+              </div>
+              <h4 className="font-editorial text-xl text-[#443223]">
+                Marginalia Correspondent
+              </h4>
+              <p className="font-sans text-sm text-[#72583E] mt-1">
+                {marginaliaStreakLoading
+                  ? 'Checking your Marginalia streak...'
+                  : marginaliaStreakError
+                    ? 'Unable to load Marginalia streak right now.'
+                    : marginaliaStreak > 0
+                      ? `${marginaliaStreak} consecutive ${marginaliaStreak === 1 ? 'day' : 'days'} inscribed in Dear Marginalia.`
+                      : 'No Marginalia streak inscribed yet.'}
               </p>
             </div>
           </div>

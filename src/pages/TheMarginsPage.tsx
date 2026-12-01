@@ -13,8 +13,9 @@ import {
   createMarginaliaLetter,
   fetchMarginaliaLetters,
   fetchPromptResponses,
-  fetchRecommendationByToken,
   importLocalMarginaliaToSupabase,
+  isValidRecommendationTokenFormat,
+  resolveRecommendationTokenLookup,
   submitPromptResponse,
   toggleMarginaliaLetterLike,
 } from '../services/marginaliaService';
@@ -178,6 +179,8 @@ export const TheMarginsPage: React.FC = () => {
   const [loadingResponses, setLoadingResponses] = useState(true);
   const [marginsError, setMarginsError] = useState<string | null>(null);
   const [sharedRecommendation, setSharedRecommendation] = useState<(BookRecommendation & { book_title: string }) | null>(null);
+  const [recommendationStatus, setRecommendationStatus] = useState<'idle' | 'loading' | 'found' | 'not_found' | 'error'>('idle');
+  const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const typewriter = useTypewriterSound();
 
   // 9A Letters state (Supabase-backed)
@@ -269,20 +272,46 @@ export const TheMarginsPage: React.FC = () => {
   }, [selectedPrompt.id, user?.id]);
 
   useEffect(() => {
-    if (!shareTokenParam) {
+    const trimmed = shareTokenParam?.trim() || '';
+    if (!trimmed) {
       setSharedRecommendation(null);
+      setRecommendationError(null);
+      setRecommendationStatus('idle');
       return;
     }
+
+    if (!isValidRecommendationTokenFormat(trimmed)) {
+      setSharedRecommendation(null);
+      setRecommendationError(null);
+      setRecommendationStatus('not_found');
+      return;
+    }
+
     let active = true;
-    void fetchRecommendationByToken(shareTokenParam).then(res => {
-      if (active && res.data) {
-        setSharedRecommendation(res.data);
-      }
+    setSharedRecommendation(null);
+    setRecommendationError(null);
+    setRecommendationStatus('loading');
+
+    void resolveRecommendationTokenLookup(trimmed).then(outcome => {
+      if (!active) return;
+      setSharedRecommendation(outcome.recommendation);
+      setRecommendationError(outcome.error);
+      setRecommendationStatus(outcome.status);
     });
     return () => {
       active = false;
     };
   }, [shareTokenParam]);
+
+  const handleDismissRecommendationState = () => {
+    soundEngine.playClick();
+    setSharedRecommendation(null);
+    setRecommendationError(null);
+    setRecommendationStatus('idle');
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('token');
+    setSearchParams(nextParams, { replace: true });
+  };
 
   useEffect(() => {
     if (sectionParam === 'marginalia' || sectionParam === 'leave-book' || sectionParam === 'letters') {
@@ -526,6 +555,65 @@ export const TheMarginsPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Shared Recommendation Lookup Feedback (loading / not found / network error) */}
+      {recommendationStatus === 'loading' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-8 p-4 bg-[#FFF9F3] border-2 border-[#A08670] rounded shadow-[3px_3px_0px_#443223] font-sans text-xs text-[#72583E]"
+        >
+          Looking up shared volume note...
+        </div>
+      )}
+
+      {recommendationStatus === 'not_found' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-8 p-5 bg-[#FFF9F3] border-2 border-[#755151] rounded shadow-[4px_4px_0px_#443223] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#755151] font-semibold block">
+              Recommendation Not Found
+            </span>
+            <p className="font-sans text-sm text-[#443223]">
+              This shared book note could not be found—it may have been removed or the link may be incomplete.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleDismissRecommendationState}
+            className="btn-secondary text-xs py-1.5 px-3 self-start sm:self-auto flex-shrink-0 cursor-pointer"
+          >
+            Return to The Margins
+          </button>
+        </div>
+      )}
+
+      {recommendationStatus === 'error' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-8 p-5 bg-[#FFF9F3] border-2 border-[#784743] rounded shadow-[4px_4px_0px_#443223] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#784743] font-semibold block">
+              Unable to Load Shared Volume
+            </span>
+            <p className="font-sans text-sm text-[#443223]">
+              {recommendationError || 'We could not reach the archive right now. Please try again in a moment.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleDismissRecommendationState}
+            className="btn-secondary text-xs py-1.5 px-3 self-start sm:self-auto flex-shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* =========================================================================
           SECTION 9A: LETTERS FROM THE MARGINS

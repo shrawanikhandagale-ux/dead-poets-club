@@ -85,6 +85,44 @@ export function calculateMarginaliaStreak(responseDates: string[]): number {
   return streak;
 }
 
+export async function fetchUserMarginaliaStreak(
+  userId?: string | null
+): Promise<MarginaliaResult<number>> {
+  if (!userId) {
+    return { data: 0, error: null };
+  }
+
+  try {
+    const { data, error } = await getSupabase()
+      .from('marginalia_prompt_responses')
+      .select('response_date')
+      .eq('user_id', userId)
+      .order('response_date', { ascending: false })
+      .limit(60);
+
+    if (error) {
+      if (isMissingRelationError(error)) {
+        return { data: 0, error: SCHEMA_PENDING_MSG, schemaPending: true };
+      }
+      return { data: 0, error: error.message };
+    }
+
+    const dates = Array.isArray(data)
+      ? (data as Array<{ response_date: string }>).map(d => d.response_date)
+      : [];
+
+    return {
+      data: calculateMarginaliaStreak(dates),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: 0,
+      error: getErrorMessage(err, 'Unable to load Marginalia streak.'),
+    };
+  }
+}
+
 async function fetchProfileMap(userIds: string[]): Promise<Map<string, PublicProfileRow>> {
   const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
   const map = new Map<string, PublicProfileRow>();
@@ -437,18 +475,8 @@ export async function fetchPromptResponses(
 
     let streak = 0;
     if (currentUserId) {
-      const { data: userDates } = await getSupabase()
-        .from('marginalia_prompt_responses')
-        .select('response_date')
-        .eq('user_id', currentUserId)
-        .order('response_date', { ascending: false })
-        .limit(60);
-
-      if (Array.isArray(userDates)) {
-        streak = calculateMarginaliaStreak(
-          (userDates as Array<{ response_date: string }>).map(d => d.response_date)
-        );
-      }
+      const streakRes = await fetchUserMarginaliaStreak(currentUserId);
+      streak = streakRes.data;
     }
 
     return {
@@ -670,6 +698,40 @@ export async function fetchRecommendationByToken(
   } catch (err) {
     return { data: null, error: getErrorMessage(err, 'Unable to load recommendation.') };
   }
+}
+
+export type RecommendationLookupStatus = 'idle' | 'loading' | 'found' | 'not_found' | 'error';
+
+export interface RecommendationLookupResolution {
+  status: RecommendationLookupStatus;
+  recommendation: (BookRecommendation & { book_title: string }) | null;
+  error: string | null;
+}
+
+export function isValidRecommendationTokenFormat(token?: string | null): boolean {
+  const trimmed = token?.trim() || '';
+  return trimmed.length >= 4 && trimmed.length <= 40 && /^[a-zA-Z0-9_-]+$/.test(trimmed);
+}
+
+export async function resolveRecommendationTokenLookup(
+  token?: string | null
+): Promise<RecommendationLookupResolution> {
+  const trimmed = token?.trim() || '';
+  if (!trimmed) {
+    return { status: 'idle', recommendation: null, error: null };
+  }
+  if (!isValidRecommendationTokenFormat(trimmed)) {
+    return { status: 'not_found', recommendation: null, error: null };
+  }
+
+  const res = await fetchRecommendationByToken(trimmed);
+  if (res.error) {
+    return { status: 'error', recommendation: null, error: res.error };
+  }
+  if (res.data) {
+    return { status: 'found', recommendation: res.data, error: null };
+  }
+  return { status: 'not_found', recommendation: null, error: null };
 }
 
 export async function createBookRecommendation(params: {
