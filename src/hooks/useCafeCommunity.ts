@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CafeChatMessage,
   CafeGathering,
@@ -10,11 +10,12 @@ import {
   ReportTargetType,
   RoomWhisper,
   TableShareRequest,
+  TableShareStatus,
   WhisperExpiryOption,
 } from '../components/cafe/cafeTypes';
 import {
   cancelCafeGathering,
-  cancelPendingTableSharesOnLeave,
+  cleanupRoomCommunitySession,
   clearRoomWhisper,
   createCafeGathering,
   createCommunityNotice,
@@ -33,6 +34,7 @@ import {
   leaveReadingTogether,
   publishRoomWhisper,
   respondToTableShareRequest,
+  resolveValidWorkId,
   rsvpToGathering,
   saveMutedAuthorIds,
   sendCafeMessage,
@@ -61,6 +63,21 @@ export function useCafeCommunity({ roomId, userId, displayName }: UseCafeCommuni
   const [mutedAuthorIds, setMutedAuthorIds] = useState<string[]>(() => getMutedAuthorIds());
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [communityError, setCommunityError] = useState<string | null>(null);
+  const [respondingRequestIds, setRespondingRequestIds] = useState<string[]>([]);
+
+  const hasSelfWhisperRef = useRef(false);
+  const hasReadingSessionRef = useRef(false);
+  const inFlightRespondRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    hasSelfWhisperRef.current = Boolean(userId && whispers.some(w => w.authorId === userId));
+  }, [whispers, userId]);
+
+  useEffect(() => {
+    hasReadingSessionRef.current = Boolean(
+      userId && readingTogether.some(s => s.userId === userId && s.isActive)
+    );
+  }, [readingTogether, userId]);
 
   const loadWhispers = useCallback(async () => {
     const res = await fetchRoomWhispers(roomId, userId);
@@ -124,34 +141,73 @@ export function useCafeCommunity({ roomId, userId, displayName }: UseCafeCommuni
 
   // Initial room load + realtime subscription + room-leave cleanup
   useEffect(() => {
-    void loadWhispers();
-    void loadMessages();
-    void loadTableRequests();
-    void loadReadingTogether();
-    void loadNoticeboard();
+    let cancelled = false;
+    let cleanedUp = false;
+
+    const safeLoad = async () => {
+      const [wRes, mRes, tRes, rRes, nRes, gRes] = await Promise.all([
+        fetchRoomWhispers(roomId, userId),
+        fetchCafeMessages(roomId, userId, { limit: 25 }),
+        userId ? fetchTableShareRequests(roomId, userId) : Promise.resolve({ data: [] as TableShareRequest[], error: null }),
+        fetchReadingTogetherSessions(roomId),
+        fetchCommunityNotices(),
+        fetchCafeGatherings(userId),
+      ]);
+      if (cancelled) return;
+      if (wRes.schemaPending || mRes.schemaPending || rRes.schemaPending || nRes.schemaPending || gRes.schemaPending) {
+        setSchemaPending(true);
+      }
+      if (wRes.error) setCommunityError(wRes.error);
+      else if (tRes.error) setCommunityError(tRes.error);
+      else if (rRes.error) setCommunityError(rRes.error);
+      else if (nRes.error) setCommunityError(nRes.error);
+      else if (gRes.error) setCommunityError(gRes.error);
+
+      setWhispers(wRes.data);
+      setMessages(mRes.data.messages);
+      setHasMoreMessages(mRes.data.hasMore);
+      if (mRes.error) setChatError(mRes.error);
+      setTableRequests(tRes.data);
+      setReadingTogether(rRes.data);
+      setNotices(nRes.data);
+      setGatherings(gRes.data);
+    };
+
+    void safeLoad();
 
     const unsubscribe = subscribeToRoomCommunity(roomId, {
       onWhispersChanged: () => {
-        void loadWhispers();
+        if (!cancelled) void loadWhispers();
       },
       onMessagesChanged: () => {
-        void loadMessages();
+        if (!cancelled) void loadMessages();
       },
       onTableSharesChanged: () => {
-        void loadTableRequests();
+        if (!cancelled) void loadTableRequests();
       },
       onReadingTogetherChanged: () => {
-        void loadReadingTogether();
+        if (!cancelled) void loadReadingTogether();
       },
       onNoticeboardChanged: () => {
-        void loadNoticeboard();
+        if (!cancelled) void loadNoticeboard();
       },
     });
 
     return () => {
+      cancelled = true;
       unsubscribe();
-      if (userId) {
-        void cancelPendingTableSharesOnLeave(roomId, userId);
+      if (userId && !cleanedUp) {
+        cleanedUp = true;
+        const hadWhisper = hasSelfWhisperRef.current;
+        const hadReading = hasReadingSessionRef.current;
+        hasSelfWhisperRef.current = false;
+        hasReadingSessionRef.current = false;
+        void cleanupRoomCommunitySession({
+          roomId,
+          userId,
+          hasWhisper: hadWhisper,
+          hasReadingSession: hadReading,
+        });
       }
     };
   }, [
@@ -248,15 +304,29 @@ export function useCafeCommunity({ roomId, userId, displayName }: UseCafeCommuni
   );
 
   const handleRespondTableShare = useCallback(
-    async (requestId: string, action: 'accepted' | 'declined' | 'cancelled') => {
-      const res = await respondToTableShareRequest(requestId, action);
-      if (res.error || !res.data) {
-        setActionFeedback(res.error ?? 'Unable to update table-sharing request.');
-        return;
+    async (
+      requestId: string,
+      action: 'accepted' | 'declined' | 'cancelled'
+    ): Promise<TableShareStatus | null> => {
+      if (inFlightRespondRef.current.has(requestId)) {
+        return null;
       }
-      setTableRequests(prev =>
-        prev.map(r => (r.id === requestId ? { ...r, status: res.data! } : r))
-      );
+      inFlightRespondRef.current.add(requestId);
+      setRespondingRequestIds(prev => (prev.includes(requestId) ? prev : [...prev, requestId]));
+      try {
+        const res = await respondToTableShareRequest(requestId, action);
+        if (res.error || !res.data) {
+          setActionFeedback(res.error ?? 'Unable to update table-sharing request.');
+          return null;
+        }
+        setTableRequests(prev =>
+          prev.map(r => (r.id === requestId ? { ...r, status: res.data! } : r))
+        );
+        return res.data;
+      } finally {
+        inFlightRespondRef.current.delete(requestId);
+        setRespondingRequestIds(prev => prev.filter(id => id !== requestId));
+      }
     },
     []
   );
@@ -272,7 +342,7 @@ export function useCafeCommunity({ roomId, userId, displayName }: UseCafeCommuni
         userId,
         displayName,
         bookTitle,
-        workId,
+        workId: resolveValidWorkId(workId),
         readingStatus,
       });
       if (res.error) {
@@ -419,6 +489,7 @@ export function useCafeCommunity({ roomId, userId, displayName }: UseCafeCommuni
     communityError,
     schemaPending,
     tableRequests,
+    respondingRequestIds,
     readingTogether,
     notices,
     gatherings,

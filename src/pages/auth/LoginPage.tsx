@@ -10,7 +10,8 @@ export const LoginPage: React.FC = () => {
   const { login, resendConfirmationEmail, isLoading } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const returnTo = searchParams.get('returnTo') || '/';
+  const rawReturnTo = searchParams.get('returnTo') || '/';
+  const returnTo = rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//') ? rawReturnTo : '/';
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');

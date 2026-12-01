@@ -28,6 +28,12 @@ const PALETTES = [
   { bg: '#33271D', accent: '#F0E0CB', border: '#684F3B' },
 ];
 
+const safeExternalUrl = (url?: string | null): string | undefined => {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
+};
+
 export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = ({
   book,
   onClose,
@@ -122,7 +128,11 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
 
               {/* Direct Archive External Link */}
               <a
-                href={book.sourceUrl || book.openLibraryUrl || `https://openlibrary.org/works/${book.workId}`}
+                href={
+                  safeExternalUrl(book.sourceUrl) ||
+                  safeExternalUrl(book.openLibraryUrl) ||
+                  `https://openlibrary.org/works/${encodeURIComponent(book.workId)}`
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full py-2.5 px-3 rounded text-xs font-sans font-semibold text-center bg-[#755151] hover:bg-[#855d5d] text-[#FFF9F3] border-2 border-[#443223] shadow-[2px_2px_0px_#443223] flex items-center justify-center gap-1.5 text-decoration-none transition-all cursor-pointer"
@@ -131,9 +141,9 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
 
-              {book.downloadUrl && (
+              {safeExternalUrl(book.downloadUrl) && (
                 <a
-                  href={book.downloadUrl}
+                  href={safeExternalUrl(book.downloadUrl)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full mt-2 py-2 px-3 rounded text-xs font-sans font-semibold text-center bg-[#2B3D30] hover:bg-[#3B4E42] text-[#FFF9F3] border-2 border-[#443223] shadow-[2px_2px_0px_#443223] flex items-center justify-center gap-1.5 text-decoration-none transition-all cursor-pointer"
@@ -269,18 +279,21 @@ export const ExternalBookDetailModal: React.FC<ExternalBookDetailModalProps> = (
                       Cross-Referenced Literary Archives ({book.editionSources.length})
                     </p>
                     <div className="flex flex-wrap gap-1.5">
-                      {book.editionSources.map((src, i) => (
-                        <a
-                          key={i}
-                          href={src.sourceUrl || '#'}
-                          target={src.sourceUrl ? '_blank' : undefined}
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-[#FFF9F3] border border-[#A08670]/60 text-[#443223] hover:text-[#755151]"
-                        >
-                          <span>{src.sourceName}</span>
-                          {src.sourceUrl && <ExternalLink className="w-2.5 h-2.5 opacity-60" />}
-                        </a>
-                      ))}
+                      {book.editionSources.map((src, i) => {
+                        const safeSrcUrl = safeExternalUrl(src.sourceUrl);
+                        return (
+                          <a
+                            key={i}
+                            href={safeSrcUrl || '#'}
+                            target={safeSrcUrl ? '_blank' : undefined}
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-[#FFF9F3] border border-[#A08670]/60 text-[#443223] hover:text-[#755151]"
+                          >
+                            <span>{src.sourceName}</span>
+                            {safeSrcUrl && <ExternalLink className="w-2.5 h-2.5 opacity-60" />}
+                          </a>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

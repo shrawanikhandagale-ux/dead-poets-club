@@ -1,4 +1,5 @@
 import { supabase as rawSupabase } from '../lib/supabaseClient';
+import { isUuid } from '../lib/safeStorage';
 
 function getSupabase() {
   if (!rawSupabase) {
@@ -17,6 +18,7 @@ import {
   ROOM_WHISPER_MAX_LENGTH,
   ReadingTogetherSession,
   ReadingTogetherStatus,
+  RoomSeat,
   RoomWhisper,
   TableShareRequest,
   TableShareStatus,
@@ -102,6 +104,39 @@ export function formatLocalGatheringTime(iso: string): string {
 export function isGatheringPast(endsAtIso: string): boolean {
   const ts = Date.parse(endsAtIso);
   return Number.isFinite(ts) && ts <= Date.now();
+}
+
+export function resolveValidWorkId(workId?: string | null): string | null {
+  if (!workId) return null;
+  const trimmed = workId.trim();
+  return isUuid(trimmed) ? trimmed : null;
+}
+
+export function getIncomingPendingInvites(
+  requests: TableShareRequest[],
+  userId: string | null | undefined,
+  dismissedIds: string[] = [],
+  nowMs: number = Date.now()
+): TableShareRequest[] {
+  if (!userId) return [];
+  return requests.filter(r => {
+    if (r.recipientId !== userId) return false;
+    if (r.status !== 'pending') return false;
+    if (dismissedIds.includes(r.id)) return false;
+    const exp = Date.parse(r.expiresAt);
+    return Number.isNaN(exp) || exp > nowMs;
+  });
+}
+
+export function resolveSeatForAcceptedInvite(
+  seats: RoomSeat[],
+  inviteSeatId: string | null
+): RoomSeat | null {
+  if (inviteSeatId) {
+    const exact = seats.find(s => s.id === inviteSeatId);
+    if (exact) return exact;
+  }
+  return seats.find(s => s.shareable) || seats[0] || null;
 }
 
 export function getMutedAuthorIds(): string[] {
@@ -687,7 +722,7 @@ export async function joinReadingTogether(params: {
     const { data, error } = await getSupabase().rpc('join_reading_together', {
       p_room_id: params.roomId,
       p_book_title: title,
-      p_work_id: params.workId ?? null,
+      p_work_id: resolveValidWorkId(params.workId),
       p_reading_status: params.readingStatus ?? 'reading',
     });
 
@@ -742,6 +777,24 @@ export async function leaveReadingTogether(userId: string): Promise<void> {
   } catch {
     // Best-effort cleanup
   }
+}
+
+export async function cleanupRoomCommunitySession(params: {
+  roomId: CafeRoomId;
+  userId: string;
+  hasWhisper: boolean;
+  hasReadingSession: boolean;
+}): Promise<void> {
+  const tasks: Promise<unknown>[] = [
+    cancelPendingTableSharesOnLeave(params.roomId, params.userId),
+  ];
+  if (params.hasWhisper) {
+    tasks.push(clearRoomWhisper(params.roomId, params.userId));
+  }
+  if (params.hasReadingSession) {
+    tasks.push(leaveReadingTogether(params.userId));
+  }
+  await Promise.allSettled(tasks);
 }
 
 // ---------------------------------------------------------------------------

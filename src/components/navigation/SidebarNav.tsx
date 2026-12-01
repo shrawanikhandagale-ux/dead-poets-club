@@ -349,7 +349,7 @@ export const SidebarNav: React.FC = () => {
             </div>
           ) : (
             <NavLink
-              to="/login"
+              to={`/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`}
               onClick={() => soundEngine.playClick()}
               className="btn-primary w-full justify-center text-xs py-2 uppercase text-decoration-none"
             >

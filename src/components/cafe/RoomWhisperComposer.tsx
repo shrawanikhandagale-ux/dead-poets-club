@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { NavLink } from 'react-router-dom';
 import {
   BookOpen,
   Check,
@@ -60,7 +61,8 @@ interface RoomWhisperComposerProps {
   onJoinReadingTogether?: (bookTitle: string, status: ReadingTogetherStatus) => Promise<void>;
   onLeaveReadingTogether?: () => Promise<void>;
   tableRequests?: TableShareRequest[];
-  onRespondTableShare?: (requestId: string, action: 'accepted' | 'declined' | 'cancelled') => Promise<void>;
+  respondingRequestIds?: string[];
+  onRespondTableShare?: (requestId: string, action: 'accepted' | 'declined' | 'cancelled') => Promise<unknown>;
   onSubmitReport?: (
     targetType: ReportTargetType,
     targetId: string,
@@ -129,6 +131,7 @@ export const RoomWhisperComposer: React.FC<RoomWhisperComposerProps> = ({
   onJoinReadingTogether,
   onLeaveReadingTogether,
   tableRequests = [],
+  respondingRequestIds = [],
   onRespondTableShare,
   onSubmitReport,
 }) => {
@@ -251,6 +254,9 @@ export const RoomWhisperComposer: React.FC<RoomWhisperComposerProps> = ({
       {!currentUserId && (
         <div className="p-2 rounded bg-[#F5ECDE] border border-[#C5AF98] text-[11px] text-[#5A422E]">
           Sign in to post messages, share tables, or submit reports.
+          <NavLink to="/login?returnTo=/cafe" className="font-semibold text-[#6E3E44] underline ml-1.5">
+            Sign in
+          </NavLink>
         </div>
       )}
 
@@ -605,6 +611,7 @@ export const RoomWhisperComposer: React.FC<RoomWhisperComposerProps> = ({
               </span>
               {pendingRequests.map(req => {
                 const isRecipient = currentUserId === req.recipientId;
+                const isBusy = respondingRequestIds.includes(req.id);
                 return (
                   <div key={req.id} className="p-2 rounded bg-[#FFFDF9] border border-[#CDB8A1] text-xs space-y-1.5">
                     <div className="font-semibold text-[#2E2118]">
@@ -618,15 +625,17 @@ export const RoomWhisperComposer: React.FC<RoomWhisperComposerProps> = ({
                         <>
                           <button
                             type="button"
+                            disabled={isBusy}
                             onClick={() => void onRespondTableShare(req.id, 'accepted')}
-                            className="btn-primary text-[11px] py-1 px-2 flex items-center gap-1"
+                            className="btn-primary text-[11px] py-1 px-2 flex items-center gap-1 disabled:opacity-45"
                           >
                             <Check className="w-3 h-3" /> Accept
                           </button>
                           <button
                             type="button"
+                            disabled={isBusy}
                             onClick={() => void onRespondTableShare(req.id, 'declined')}
-                            className="btn-secondary text-[11px] py-1 px-2"
+                            className="btn-secondary text-[11px] py-1 px-2 disabled:opacity-45"
                           >
                             Decline
                           </button>
@@ -634,8 +643,9 @@ export const RoomWhisperComposer: React.FC<RoomWhisperComposerProps> = ({
                       ) : (
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => void onRespondTableShare(req.id, 'cancelled')}
-                          className="btn-secondary text-[11px] py-1 px-2"
+                          className="btn-secondary text-[11px] py-1 px-2 disabled:opacity-45"
                         >
                           Cancel Invite
                         </button>

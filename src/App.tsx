@@ -1,5 +1,6 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { MotionConfig } from 'motion/react';
 import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { AppLayout } from './components/layout/AppLayout';
@@ -14,7 +15,6 @@ import { CafePage } from './pages/CafePage';
 import { CrosswordPage } from './pages/CrosswordPage';
 import { PoemJarPage } from './pages/PoemJarPage';
 import { AuthorSpotlightPage } from './pages/AuthorSpotlightPage';
-import { ClubhousePage } from './pages/ClubhousePage';
 import { LoginPage } from './pages/auth/LoginPage';
 import { SignupPage } from './pages/auth/SignupPage';
 import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
@@ -23,7 +23,8 @@ import { NotFoundPage } from './pages/NotFoundPage';
 
 export const App: React.FC = () => {
   return (
-    <BrowserRouter>
+    <MotionConfig reducedMotion="user">
+      <BrowserRouter>
       <ThemeProvider>
         <AuthProvider>
           <Routes>
@@ -106,5 +107,6 @@ export const App: React.FC = () => {
         </AuthProvider>
       </ThemeProvider>
     </BrowserRouter>
+    </MotionConfig>
   );
 };

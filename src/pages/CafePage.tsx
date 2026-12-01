@@ -9,6 +9,7 @@ import {
   RoomInteractiveObject,
   RoomSeat,
   RoomWhisper,
+  TableShareRequest,
   WhisperExpiryOption,
 } from '../components/cafe/cafeTypes';
 import { CAFE_ROOMS, DEMO_RESIDENT_WHISPERS } from '../components/cafe/cafeRooms';
@@ -24,12 +25,19 @@ import { cafePresenceService } from '../services/cafePresenceService';
 import { useAuth } from '../context/AuthContext';
 import { useCafeCommunity } from '../hooks/useCafeCommunity';
 import {
+  getIncomingPendingInvites,
+  resolveSeatForAcceptedInvite,
+  resolveValidWorkId,
+} from '../services/cafeCommunityService';
+import {
   ArrowLeft,
+  Check,
   Clock,
   Eye,
   EyeOff,
   MessageSquare,
   Sparkles,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -125,6 +133,7 @@ export const CafePage: React.FC = () => {
   // Room Whispers: single active ephemeral status bubble scoped to current Cafeteria room
   const [activeWhisper, setActiveWhisper] = useState<RoomWhisper | null>(null);
   const [reportedWhisperIds, setReportedWhisperIds] = useState<string[]>([]);
+  const [dismissedInviteIds, setDismissedInviteIds] = useState<string[]>([]);
 
   const activeRoom = CAFE_ROOMS[activeRoomId];
   const userHandle = user?.username ? `@${user.username}` : profile?.display_name || 'You';
@@ -137,6 +146,39 @@ export const CafePage: React.FC = () => {
     ...community.whispers.filter(w => !w.isSelf),
     ...DEMO_RESIDENT_WHISPERS[activeRoomId],
   ];
+  const incomingInvites = getIncomingPendingInvites(
+    community.tableRequests,
+    user?.id,
+    dismissedInviteIds
+  );
+
+  useEffect(() => {
+    setDismissedInviteIds([]);
+  }, [activeRoomId]);
+
+  const handleRespondTableInvite = useCallback(
+    async (invite: TableShareRequest, action: 'accepted' | 'declined') => {
+      const status = await community.handleRespondTableShare(invite.id, action);
+      if (action === 'accepted' && status === 'accepted') {
+        const targetSeat = resolveSeatForAcceptedInvite(activeRoom.seats, invite.seatId);
+        if (targetSeat) {
+          setActiveSeat(targetSeat);
+          setSavedWalkPos({ x: targetSeat.x, y: targetSeat.y });
+          setMode('seated');
+        }
+        setInspectionToast({
+          title: 'Shared Table',
+          note: `Joined ${invite.requesterName} at ${targetSeat?.label ?? 'a shared table'}.`,
+        });
+      } else if (status === 'expired') {
+        setInspectionToast({
+          title: 'Invitation Expired',
+          note: `${invite.requesterName}'s table-share invitation has expired.`,
+        });
+      }
+    },
+    [activeRoom.seats, community.handleRespondTableShare]
+  );
 
   // Expire active Room Whisper automatically when its TTL elapses
   useEffect(() => {
@@ -644,10 +686,68 @@ export const CafePage: React.FC = () => {
             )}
           </AnimatePresence>
 
+          {/* Incoming Table-Share Invitation Banner (visible even when drawer is closed) */}
+          <AnimatePresence>
+            {incomingInvites.length > 0 && (
+              <motion.div
+                role="status"
+                aria-live="polite"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 8 }}
+                className="mt-3 p-3.5 rounded-lg bg-[#F5ECDE] border-2 border-[#6E3E44] shadow-[3px_3px_0px_#2E2118] flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <Users className="w-4 h-4 text-[#6E3E44] mt-0.5 flex-shrink-0" />
+                  <div>
+                    <span className="font-mono text-[11px] font-semibold text-[#6E3E44] uppercase tracking-wider block">
+                      Table-Share Invitation
+                    </span>
+                    <p className="text-sm font-sans text-[#2E2118]">
+                      <strong>{incomingInvites[0].requesterName}</strong> invites you to share a table
+                      {incomingInvites[0].note ? ` — “${incomingInvites[0].note}”` : '.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={community.respondingRequestIds.includes(incomingInvites[0].id)}
+                    onClick={() => void handleRespondTableInvite(incomingInvites[0], 'accepted')}
+                    className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1 disabled:opacity-45"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Accept</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={community.respondingRequestIds.includes(incomingInvites[0].id)}
+                    onClick={() => void handleRespondTableInvite(incomingInvites[0], 'declined')}
+                    className="btn-secondary text-xs py-1.5 px-3 disabled:opacity-45"
+                  >
+                    Decline
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDismissedInviteIds(prev => [...prev, incomingInvites[0].id])
+                    }
+                    className="p-1 rounded hover:bg-[#EFE2CF] cursor-pointer"
+                    aria-label="Dismiss table-share invitation"
+                  >
+                    <X className="w-4 h-4 text-[#684F38]" />
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Object Inspection Dialogue Banner */}
           <AnimatePresence>
             {inspectionToast && (
               <motion.div
+                role="status"
+                aria-live="polite"
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 8 }}
@@ -717,10 +817,20 @@ export const CafePage: React.FC = () => {
               onLoadOlderMessages={community.loadOlderMessages}
               readingTogether={community.readingTogether}
               currentBookTitle={grabbedBook?.title ?? null}
-              onJoinReadingTogether={(title, status) => community.handleJoinReadingTogether(title, status, grabbedBook?.id ?? null)}
+              onJoinReadingTogether={(title, status) =>
+                community.handleJoinReadingTogether(title, status, resolveValidWorkId(grabbedBook?.id))
+              }
               onLeaveReadingTogether={community.handleLeaveReadingTogether}
               tableRequests={community.tableRequests}
-              onRespondTableShare={community.handleRespondTableShare}
+              respondingRequestIds={community.respondingRequestIds}
+              onRespondTableShare={async (requestId, action) => {
+                const req = community.tableRequests.find(r => r.id === requestId);
+                if (req && (action === 'accepted' || action === 'declined')) {
+                  await handleRespondTableInvite(req, action);
+                } else {
+                  await community.handleRespondTableShare(requestId, action);
+                }
+              }}
               onSubmitReport={community.handleReport}
             />
           </div>

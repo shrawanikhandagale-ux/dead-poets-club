@@ -6,6 +6,18 @@ import { BookCoverImage } from '../components/books/BookCoverImage';
 import { BookDetailModal } from '../components/books/BookDetailModal';
 import { useAuth } from '../context/AuthContext';
 import { soundEngine } from '../lib/audioEngine';
+import { catalogueService } from '../services/catalogueService';
+import {
+  addMarginaliaReply,
+  createBookRecommendation,
+  createMarginaliaLetter,
+  fetchMarginaliaLetters,
+  fetchPromptResponses,
+  fetchRecommendationByToken,
+  importLocalMarginaliaToSupabase,
+  submitPromptResponse,
+  toggleMarginaliaLetterLike,
+} from '../services/marginaliaService';
 import {
   Feather,
   Send,
@@ -154,23 +166,22 @@ export const TheMarginsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const sectionParam = searchParams.get('section') || 'letters';
   const preselectedBookId = searchParams.get('bookId');
+  const shareTokenParam = searchParams.get('token');
 
   const [activeSection, setActiveSection] = useState<'letters' | 'marginalia' | 'leave-book'>(
     (sectionParam === 'marginalia' || sectionParam === 'leave-book') ? sectionParam : 'letters'
   );
 
   const [modalBook, setModalBook] = useState<Book | null>(null);
+  const [catalogueBooks, setCatalogueBooks] = useState<Book[]>(SEED_BOOKS);
+  const [loadingLetters, setLoadingLetters] = useState(true);
+  const [loadingResponses, setLoadingResponses] = useState(true);
+  const [marginsError, setMarginsError] = useState<string | null>(null);
+  const [sharedRecommendation, setSharedRecommendation] = useState<(BookRecommendation & { book_title: string }) | null>(null);
   const typewriter = useTypewriterSound();
 
-  // 9A Letters state
-  const [letters, setLetters] = useState<CommunityLetter[]>(() => {
-    try {
-      const saved = localStorage.getItem('dpc_community_letters');
-      return saved ? JSON.parse(saved) : INITIAL_LETTERS;
-    } catch {
-      return INITIAL_LETTERS;
-    }
-  });
+  // 9A Letters state (Supabase-backed)
+  const [letters, setLetters] = useState<CommunityLetter[]>([]);
   const [isWritingLetter, setIsWritingLetter] = useState(false);
   const [newLetterContent, setNewLetterContent] = useState('');
   const [newLetterBookId, setNewLetterBookId] = useState(preselectedBookId || '');
@@ -179,22 +190,13 @@ export const TheMarginsPage: React.FC = () => {
   const [activeReplyId, setActiveReplyId] = useState<string | null>(null);
   const [replyContent, setReplyContent] = useState('');
 
-  // 9B Dear Marginalia state
+  // 9B Dear Marginalia state (Supabase-backed)
   const [selectedPrompt, setSelectedPrompt] = useState<MarginaliaPrompt>(DAILY_PROMPTS[0]);
-  const [responses, setResponses] = useState<MarginaliaResponse[]>(() => {
-    try {
-      const saved = localStorage.getItem('dpc_marginalia_responses');
-      return saved ? JSON.parse(saved) : INITIAL_PROMPT_RESPONSES;
-    } catch {
-      return INITIAL_PROMPT_RESPONSES;
-    }
-  });
+  const [responses, setResponses] = useState<MarginaliaResponse[]>([]);
   const [responseContent, setResponseContent] = useState('');
   const [responseIsPrivate, setResponseIsPrivate] = useState(false);
   const [responseBookTitle, setResponseBookTitle] = useState('');
-  const [marginaliaStreak, setMarginaliaStreak] = useState<number>(() => {
-    return parseInt(localStorage.getItem('dpc_marginalia_streak') || '5', 10);
-  });
+  const [marginaliaStreak, setMarginaliaStreak] = useState<number>(0);
   const [responseSubmitted, setResponseSubmitted] = useState(false);
 
   // 9C Leave a book state
@@ -204,7 +206,83 @@ export const TheMarginsPage: React.FC = () => {
   const [generatedShareToken, setGeneratedShareToken] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  const selectedRecBook = SEED_BOOKS.find(b => b.id === recBookId) || SEED_BOOKS[0];
+  const selectedRecBook = catalogueBooks.find(b => b.id === recBookId) || catalogueBooks[0] || SEED_BOOKS[0];
+
+  useEffect(() => {
+    let active = true;
+    catalogueService
+      .getBooks()
+      .then(list => {
+        if (active && list.length > 0) {
+          setCatalogueBooks(list);
+          if (!preselectedBookId) {
+            setRecBookId(prev => (list.some(b => b.id === prev) ? prev : list[0].id));
+          }
+        }
+      })
+      .catch(() => {
+        // Keep SEED_BOOKS fallback if catalogue fetch fails
+      });
+    return () => {
+      active = false;
+    };
+  }, [preselectedBookId]);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      setLoadingLetters(true);
+      setMarginsError(null);
+      if (user?.id) {
+        await importLocalMarginaliaToSupabase(
+          user.id,
+          user.displayName || user.username || 'Fellow Poet'
+        );
+      }
+      const res = await fetchMarginaliaLetters(user?.id ?? null);
+      if (!active) return;
+      setLoadingLetters(false);
+      if (res.error) setMarginsError(res.error);
+      setLetters(res.data);
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    let active = true;
+    const loadResp = async () => {
+      setLoadingResponses(true);
+      const res = await fetchPromptResponses(selectedPrompt.id, user?.id ?? null);
+      if (!active) return;
+      setLoadingResponses(false);
+      if (res.error) setMarginsError(res.error);
+      setResponses(res.data.responses);
+      setMarginaliaStreak(res.data.streak);
+    };
+    void loadResp();
+    return () => {
+      active = false;
+    };
+  }, [selectedPrompt.id, user?.id]);
+
+  useEffect(() => {
+    if (!shareTokenParam) {
+      setSharedRecommendation(null);
+      return;
+    }
+    let active = true;
+    void fetchRecommendationByToken(shareTokenParam).then(res => {
+      if (active && res.data) {
+        setSharedRecommendation(res.data);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [shareTokenParam]);
 
   useEffect(() => {
     if (sectionParam === 'marginalia' || sectionParam === 'leave-book' || sectionParam === 'letters') {
@@ -219,50 +297,62 @@ export const TheMarginsPage: React.FC = () => {
   };
 
   // 9A: Post a Letter
-  const handlePostLetter = (e: React.FormEvent) => {
+  const handlePostLetter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLetterContent.trim()) return;
+    if (!user?.id) {
+      setMarginsError('Sign in to inscribe a letter to the Margins.');
+      return;
+    }
+    setMarginsError(null);
 
-    const book = SEED_BOOKS.find(b => b.id === newLetterBookId);
-
-    const newLetter: CommunityLetter = {
-      id: `letter-${Date.now()}`,
-      author_name: newLetterAnonymous ? 'Anonymous' : (user?.displayName || user?.username || 'Fellow Poet'),
-      author_handle: newLetterAnonymous ? undefined : (user?.username || 'member'),
-      avatar_color: '#755151',
-      is_anonymous: newLetterAnonymous,
-      book_id: book?.id,
-      book_title: book?.title,
-      quote_or_page: newLetterQuote.trim() || undefined,
+    const book = catalogueBooks.find(b => b.id === newLetterBookId);
+    const res = await createMarginaliaLetter({
+      authorId: user.id,
+      authorName: user.displayName || user.username || 'Fellow Poet',
+      authorHandle: user.username || 'member',
+      bookId: book?.id ?? null,
+      bookTitle: book?.title ?? null,
+      quoteOrPage: newLetterQuote.trim() || null,
       content: newLetterContent.trim(),
-      created_at: 'Just Now',
-      likes_count: 1,
-      liked_by_user: true,
-    };
+      isAnonymous: newLetterAnonymous,
+    });
 
-    const updated = [newLetter, ...letters];
-    setLetters(updated);
-    try {
-      localStorage.setItem('dpc_community_letters', JSON.stringify(updated));
-    } catch {
-      // storage error
+    if (res.error || !res.data) {
+      setMarginsError(res.error ?? 'Unable to publish letter.');
+      return;
     }
 
+    setLetters(prev => [res.data!, ...prev]);
     setNewLetterContent('');
     setNewLetterQuote('');
     setIsWritingLetter(false);
   };
 
-  const handleLikeLetter = (letterId: string) => {
+  const handleLikeLetter = async (letterId: string) => {
+    if (!user?.id) {
+      setMarginsError('Sign in to appreciate letters.');
+      return;
+    }
+    const target = letters.find(l => l.id === letterId);
+    if (!target) return;
+    const currentlyLiked = Boolean(target.liked_by_user);
     soundEngine.playClick();
+
+    const res = await toggleMarginaliaLetterLike(letterId, user.id, currentlyLiked);
+    if (res.error) {
+      setMarginsError(res.error);
+      return;
+    }
+
     setLetters(prev =>
       prev.map(l => {
         if (l.id === letterId) {
-          const liked = !l.liked_by_user;
+          const liked = !currentlyLiked;
           return {
             ...l,
             liked_by_user: liked,
-            likes_count: liked ? l.likes_count + 1 : l.likes_count - 1,
+            likes_count: Math.max(0, liked ? l.likes_count + 1 : l.likes_count - 1),
           };
         }
         return l;
@@ -270,25 +360,32 @@ export const TheMarginsPage: React.FC = () => {
     );
   };
 
-  const handleAddReply = (letterId: string) => {
+  const handleAddReply = async (letterId: string) => {
     if (!replyContent.trim()) return;
+    if (!user?.id) {
+      setMarginsError('Sign in to reply to a letter.');
+      return;
+    }
+    setMarginsError(null);
+
+    const res = await addMarginaliaReply({
+      letterId,
+      authorId: user.id,
+      authorName: user.displayName || user.username || 'Fellow Poet',
+      content: replyContent.trim(),
+    });
+
+    if (res.error || !res.data) {
+      setMarginsError(res.error ?? 'Unable to post reply.');
+      return;
+    }
 
     setLetters(prev =>
-      prev.map(l => {
-        if (l.id === letterId) {
-          const newReply = {
-            id: `rep-${Date.now()}`,
-            author_name: user?.displayName || user?.username || 'Fellow Poet',
-            content: replyContent.trim(),
-            created_at: 'Just Now',
-          };
-          return {
-            ...l,
-            replies: [...(l.replies || []), newReply],
-          };
-        }
-        return l;
-      })
+      prev.map(l =>
+        l.id === letterId
+          ? { ...l, replies: [...(l.replies || []), res.data!] }
+          : l
+      )
     );
 
     setReplyContent('');
@@ -296,36 +393,35 @@ export const TheMarginsPage: React.FC = () => {
   };
 
   // 9B: Post Marginalia Prompt Response
-  const handleSubmitPromptResponse = (e: React.FormEvent) => {
+  const handleSubmitPromptResponse = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!responseContent.trim()) return;
+    if (!user?.id) {
+      setMarginsError('Sign in to record your Marginalia reflection.');
+      return;
+    }
+    setMarginsError(null);
 
-    const newResp: MarginaliaResponse = {
-      id: `m-resp-${Date.now()}`,
-      prompt_id: selectedPrompt.id,
-      user_id: user?.id || 'anon',
-      username: user?.username || 'member',
-      display_name: user?.displayName || user?.username || 'Fellow Poet',
+    const res = await submitPromptResponse({
+      promptId: selectedPrompt.id,
+      userId: user.id,
+      username: user.username || 'member',
+      displayName: user.displayName || user.username || 'Fellow Poet',
       content: responseContent.trim(),
-      is_private: responseIsPrivate,
-      book_title: responseBookTitle.trim() || undefined,
-      created_at: 'Just Now',
-      likes_count: 1,
-      liked_by_user: true,
-    };
+      isPrivate: responseIsPrivate,
+      bookTitle: responseBookTitle.trim() || null,
+    });
 
-    const updated = [newResp, ...responses];
-    setResponses(updated);
-    try {
-      localStorage.setItem('dpc_marginalia_responses', JSON.stringify(updated));
-    } catch {
-      // storage error
+    if (res.error || !res.data) {
+      setMarginsError(res.error ?? 'Unable to save prompt response.');
+      return;
     }
 
-    // Increment participation streak
-    const newStreak = marginaliaStreak + 1;
-    setMarginaliaStreak(newStreak);
-    localStorage.setItem('dpc_marginalia_streak', newStreak.toString());
+    setResponses(prev => [res.data!, ...prev]);
+    const refreshed = await fetchPromptResponses(selectedPrompt.id, user.id);
+    if (!refreshed.error) {
+      setMarginaliaStreak(refreshed.data.streak);
+    }
 
     setResponseSubmitted(true);
     setTimeout(() => {
@@ -336,27 +432,29 @@ export const TheMarginsPage: React.FC = () => {
   };
 
   // 9C: Generate Recommendation Link
-  const handleGenerateRecommendation = (e: React.FormEvent) => {
+  const handleGenerateRecommendation = async (e: React.FormEvent) => {
     e.preventDefault();
-    const token = Math.random().toString(36).substring(2, 10);
-    const recData: BookRecommendation = {
-      id: `rec-${Date.now()}`,
-      token,
-      book_id: recBookId,
-      sender_name: recIsAnonymous ? 'Someone' : (user?.displayName || user?.username || 'A fellow reader'),
-      is_anonymous: recIsAnonymous,
-      message: recMessage.trim() || 'I left this book for you between the lines of the club.',
-      created_at: new Date().toISOString(),
-    };
+    if (!user?.id) {
+      setMarginsError('Sign in to seal a book recommendation.');
+      return;
+    }
+    setMarginsError(null);
 
-    try {
-      const existing = JSON.parse(localStorage.getItem('dpc_book_recommendations') || '[]');
-      localStorage.setItem('dpc_book_recommendations', JSON.stringify([recData, ...existing]));
-    } catch {
-      // storage error
+    const res = await createBookRecommendation({
+      senderId: user.id,
+      senderName: user.displayName || user.username || 'A fellow reader',
+      bookId: selectedRecBook.id,
+      bookTitle: selectedRecBook.title,
+      isAnonymous: recIsAnonymous,
+      message: recMessage,
+    });
+
+    if (res.error || !res.data) {
+      setMarginsError(res.error ?? 'Unable to seal recommendation.');
+      return;
     }
 
-    setGeneratedShareToken(token);
+    setGeneratedShareToken(res.data.token);
   };
 
   const copyShareLink = () => {
@@ -476,7 +574,7 @@ export const TheMarginsPage: React.FC = () => {
                     className="w-full p-2 border border-[#443223] rounded bg-[#FFF9F3] text-[#443223] font-sans text-sm font-medium"
                   >
                     <option value="">No specific volume (General Literary Letter)</option>
-                    {SEED_BOOKS.map(b => (
+                    {catalogueBooks.map(b => (
                       <option key={b.id} value={b.id}>
                         {b.title} — {b.author}
                       </option>
@@ -544,7 +642,40 @@ export const TheMarginsPage: React.FC = () => {
             </motion.div>
           )}
 
+          {/* Error / Persistence Banner */}
+          {marginsError && (
+            <div role="status" aria-live="polite" className="p-3 rounded bg-[#F8E7E7] border border-[#755151] text-xs font-sans text-[#443223] flex items-center justify-between gap-2">
+              <span>
+                {marginsError}
+                {!user?.id && (
+                  <NavLink to="/login?returnTo=/margins" className="font-semibold text-[#755151] underline ml-1.5">
+                    Sign in
+                  </NavLink>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMarginsError(null)}
+                className="font-semibold text-[#755151] cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {/* Pinned Letter Cards Grid */}
+          {loadingLetters ? (
+            <div className="p-8 text-center font-sans text-sm text-[#72583E] italic">
+              Opening the letter drawer...
+            </div>
+          ) : letters.length === 0 ? (
+            <div className="p-8 text-center bg-[#FCF8F2] border-2 border-dashed border-[#A08670] rounded space-y-1">
+              <p className="font-editorial text-xl text-[#443223]">No letters in the margins yet.</p>
+              <p className="font-sans text-xs text-[#72583E]">
+                Be the first member to inscribe a passage or reflection.
+              </p>
+            </div>
+          ) : null}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {letters.map((letter, idx) => (
               <div
@@ -668,6 +799,21 @@ export const TheMarginsPage: React.FC = () => {
           ========================================================================= */}
       {activeSection === 'marginalia' && (
         <section className="space-y-8">
+          {/* Shared Recommendation Banner when opened via ?token=... */}
+          {sharedRecommendation && (
+            <div className="p-5 bg-[#FFF9F3] border-2 border-[#755151] rounded shadow-[4px_4px_0px_#443223] space-y-2">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[#755151] font-semibold block">
+                A Volume Was Left For You By {sharedRecommendation.sender_name || 'Someone'}
+              </span>
+              <h3 className="font-editorial text-2xl text-[#443223]">
+                {sharedRecommendation.book_title}
+              </h3>
+              <p className="font-handwritten text-xl text-[#3D2B1F]">
+                “{sharedRecommendation.message}”
+              </p>
+            </div>
+          )}
+
           <div className="catalog-card p-6 sm:p-10 bg-[#FCF8F2] border-3 border-[#443223] shadow-[6px_6px_0px_#443223]">
             {/* Header Stamp */}
             <div className="flex flex-wrap items-center justify-between pb-6 mb-6 border-b-2 border-dashed border-[#A08670] gap-4">
@@ -783,6 +929,16 @@ export const TheMarginsPage: React.FC = () => {
               Member Inscriptions ({responses.filter(r => !r.is_private).length})
             </h3>
 
+            {loadingResponses ? (
+              <p className="text-xs font-sans text-[#72583E] italic py-4">
+                Turning the pages of today&apos;s reflections...
+              </p>
+            ) : responses.filter(r => !r.is_private).length === 0 ? (
+              <p className="text-xs font-sans text-[#72583E] italic py-4">
+                No public reflections yet for this prompt.
+              </p>
+            ) : null}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {responses
                 .filter(r => !r.is_private)
@@ -822,6 +978,21 @@ export const TheMarginsPage: React.FC = () => {
           ========================================================================= */}
       {activeSection === 'leave-book' && (
         <section className="space-y-8">
+          {/* Shared Recommendation Banner when opened via ?token=... */}
+          {sharedRecommendation && (
+            <div className="p-5 bg-[#FFF9F3] border-2 border-[#755151] rounded shadow-[4px_4px_0px_#443223] space-y-2">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[#755151] font-semibold block">
+                A Volume Was Left For You By {sharedRecommendation.sender_name || 'Someone'}
+              </span>
+              <h3 className="font-editorial text-2xl text-[#443223]">
+                {sharedRecommendation.book_title}
+              </h3>
+              <p className="font-handwritten text-xl text-[#3D2B1F]">
+                “{sharedRecommendation.message}”
+              </p>
+            </div>
+          )}
+
           <div className="catalog-card p-6 sm:p-10 bg-[#FCF8F2] border-3 border-[#443223] shadow-[6px_6px_0px_#443223]">
             <div className="border-b-2 border-dashed border-[#A08670] pb-6 mb-8">
               <div className="inline-flex items-center gap-2 starburst-badge mb-3">
@@ -852,7 +1023,7 @@ export const TheMarginsPage: React.FC = () => {
                       }}
                       className="w-full p-2.5 text-sm border border-[#443223] rounded bg-[#FFF9F3] text-[#443223] font-medium"
                     >
-                      {SEED_BOOKS.map(b => (
+                      {catalogueBooks.map(b => (
                         <option key={b.id} value={b.id}>
                           {b.title} — {b.author} ({b.publication_year})
                         </option>

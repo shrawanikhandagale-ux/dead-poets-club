@@ -1,5 +1,5 @@
 import React from 'react';
-import { Outlet, NavLink } from 'react-router-dom';
+import { Outlet, NavLink, useLocation } from 'react-router-dom';
 import { SidebarNav } from '../navigation/SidebarNav';
 import { MobileNav } from '../navigation/MobileNav';
 import { Feather, Moon, Sun } from 'lucide-react';
@@ -9,6 +9,8 @@ import { useTheme } from '../../context/ThemeContext';
 export const AppLayout: React.FC = () => {
   const { user } = useAuth();
   const { isAfterHours, toggleTheme } = useTheme();
+  const location = useLocation();
+  const returnToParam = encodeURIComponent(location.pathname + location.search);
 
   return (
     <div
@@ -45,9 +47,11 @@ export const AppLayout: React.FC = () => {
         <div className="flex items-center gap-2">
           {/* Mobile Theme Toggle */}
           <button
+            type="button"
             onClick={toggleTheme}
             className="p-1.5 rounded border border-current opacity-80 hover:opacity-100 cursor-pointer"
             title="Toggle Night Mode"
+            aria-label="Toggle Night Mode"
           >
             {isAfterHours ? (
               <Moon className="w-4 h-4 text-amber-300" />
@@ -66,7 +70,7 @@ export const AppLayout: React.FC = () => {
             </NavLink>
           ) : (
             <NavLink
-              to="/login"
+              to={`/login?returnTo=${returnToParam}`}
               className="text-xs font-sans font-semibold text-[#FFF9F3] bg-[#755151] px-3 py-1 rounded border border-[#443223] shadow-[1px_1px_0px_#443223]"
             >
               Sign In
